@@ -1,0 +1,80 @@
+[package]
+name = "screentrace"
+version = "0.1.1"
+edition = "2024"
+description = "Local desktop activity and work reports"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+cpui = { version = "=0.1.1", features = ["png"] }
+directories = "6"
+iana-time-zone = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tray-icon = { version = "0.27", default-features = false }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+keyring = { version = "3.6", features = ["apple-native"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-vision = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6", features = ["windows-native"] }
+windows-future = "0.3"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Globalization",
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+png = "0.18"
+
+[patch.crates-io]
+cpui = { path = "vendor/cpui" }
+
+[package.metadata.packager]
+product-name = "ScreenTrace"
+identifier = "io.screentrace.desktop"
+before-packaging-command = "cargo build --locked --release"
+binaries-dir = "target/release"
+icons = ["packaging/ScreenTrace.icns"]
+
+[[package.metadata.packager.binaries]]
+path = "screentrace"
+main = true
+
+[package.metadata.packager.macos]
+minimum-system-version = "14.0"
+
+[profile.release]
+strip = "debuginfo"

@@ -1,0 +1,59 @@
+# ScreenTrace
+
+ScreenTrace 用 Rust 和 CPUI 在本机记录前台应用、窗口标题和识别文字。可以查看活动时间线，生成日报或自定义日期范围内的工作总结，并复制或导出 Markdown。
+
+## 使用
+
+1. 点击开始记录。macOS 在设置页请求屏幕录制权限。截图在内存中识别，随后释放。
+2. 在设置页填入 HTTPS 兼容接口地址、模型和 API 密钥。兼容接口地址可填到 `/v1`，应用会拼接 `/chat/completions`。
+3. 切到总结，选择日期和设备。预览活动后可以取消勾选个别条目，再点击生成总结。
+4. 如需定时日报，在设置页确认自动发送范围后保存。默认每天 18:00 使用当前设备的活动，退出应用期间错过的日报会在再次运行时补做。
+5. 如需合并设备，在一端导出本机日期范围内的 JSONL 文件，在另一端导入，然后在手动总结里同时勾选设备。活动时间按设置页显示的时区筛选。
+
+关闭主窗口后记录会继续。菜单栏或系统托盘可以打开主窗口、暂停记录或退出。设置页可登记排除应用，活动页可按日期或设备删除记录。API 密钥由 macOS 钥匙串或 Windows 凭据管理器保存。
+
+Windows 使用系统的 `Windows.Media.Ocr`。在 Windows 设置的时间和语言 → 语言和区域中，打开简体中文或英语的语言选项，安装光学字符识别功能。两种语言都可用时，应用合并同一窗口中的中英文识别结果。
+
+## 构建
+
+### macOS 14+ Apple Silicon
+
+准备 Rust 稳定工具链和 Xcode Command Line Tools。项目内安装过 Rust 时，可以先加载该工具链。
+
+```sh
+export CARGO_HOME="$PWD/.tooling/rust/cargo" RUSTUP_HOME="$PWD/.tooling/rust/rustup"
+export PATH="$CARGO_HOME/bin:$PWD/.tooling/bin:$PATH"
+```
+
+安装、测试和打包。
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=14.0
+cargo test --locked
+cargo install cargo-packager --version 0.11.8 --locked
+cargo packager --release --formats dmg --out-dir dist
+```
+
+### Windows 11 x64
+
+准备 Rust 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools、Windows SDK 和 PowerShell 7。
+
+```powershell
+./packaging/build-windows.ps1
+```
+
+脚本运行测试并用 Windows SDK 的 MakeAppx 生成 `dist` 下的 MSIX。MSIX 为 Windows.Media.Ocr 提供所需的包身份。
+
+本地试用时，在 Windows 11 上以管理员身份打开 Windows PowerShell 并安装测试包。
+
+```powershell
+Add-AppxPackage -Path .\dist\screentrace_0.1.1_x64.msix -AllowUnsigned
+```
+
+升级前从托盘退出旧版，安装后从开始菜单打开 **ScreenTrace (MSIX)**。新版继续使用原来的本机数据目录。正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，再用该证书签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
+
+## 实机检查
+
+在编辑器分别展示中英文，开始记录并切回编辑器。约 30 秒后在时间线核对应用、窗口和文字。检查锁屏、暂停、应用排除、关闭窗口后继续记录，以及从托盘重新打开。使用真实接口前先查看发送预览。两端分别试导出和导入同一份活动，并在手动总结中选择两个来源。
+
+面向外部分发时，可在打包环境配置开发者签名和 macOS 公证。 [CPUI 打包指南](https://cpui.io/zh-cn/guides/distribution/)
