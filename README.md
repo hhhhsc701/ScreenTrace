@@ -47,7 +47,7 @@ cargo packager --release --formats dmg --out-dir dist
 本地试用时，在 Windows 11 上以管理员身份打开 Windows PowerShell 并安装测试包。
 
 ```powershell
-Add-AppxPackage -Path .\dist\screentrace_0.1.1_x64.msix -AllowUnsigned
+Add-AppxPackage -Path .\dist\screentrace_0.1.2_x64.msix -AllowUnsigned
 ```
 
 升级前从托盘退出旧版，安装后从开始菜单打开 **ScreenTrace (MSIX)**。新版继续使用原来的本机数据目录。正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，再用该证书签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
