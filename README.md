@@ -12,11 +12,13 @@ ScreenTrace 用 Rust 和 CPUI 在本机记录前台应用、窗口标题和识�
 
 在设置 → 采集与应用排除中，填写以秒为单位的采集间隔并点击 **保存采集间隔**。默认 30 秒，保存后按新间隔安排下一次采集。
 
+macOS 如果在更新后提示打开屏幕录制设置，请允许应用程序目录里的 ScreenTrace，再从菜单栏退出并重新打开。授权后，新采集的活动可以显示识别文字。
+
 关闭主窗口后记录会继续。菜单栏或系统托盘可以打开主窗口、暂停记录或退出。设置页可登记排除应用，活动页可按日期或设备删除记录。API 密钥由 macOS 钥匙串或 Windows 凭据管理器保存。
 
 Windows 使用系统的 `Windows.Media.Ocr`。在 Windows 设置的时间和语言 → 语言和区域中，打开简体中文或英语的语言选项，安装光学字符识别功能。两种语言都可用时，应用合并同一窗口中的中英文识别结果。
 
-安装新版 Windows MSIX 后，在 ScreenTrace 的设置 → 采集与应用排除中点 **授权无边框截图**，并在 Windows 弹窗中允许。之后定时截图可以关闭黄色边框。可以通过同一区域的按钮打开 Windows 截图边框设置，修改授权。
+Windows 安装完成后，在 ScreenTrace 的设置 → 采集与应用排除中点 **授权无边框截图**，并在 Windows 弹窗中允许。之后定时截图可以关闭黄色边框。可以通过同一区域的按钮打开 Windows 截图边框设置，修改授权。
 
 ## 构建
 
@@ -40,21 +42,17 @@ cargo packager --release --formats dmg --out-dir dist
 
 ### Windows 11 x64
 
-准备 Rust 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools、Windows SDK 和 PowerShell 7。
+准备 Rust 的 `x86_64-pc-windows-msvc` 工具链、Visual Studio C++ Build Tools、Windows SDK、PowerShell 7 和 NSIS 3.13。
 
 ```powershell
 ./packaging/build-windows.ps1
 ```
 
-脚本运行测试并用 Windows SDK 的 MakeAppx 生成 `dist` 下的 MSIX。MSIX 为 Windows.Media.Ocr 提供所需的包身份。
+脚本运行测试，并将 Windows 安装程序 `-setup.exe` 放入 `dist`。构建时用 MakeAppx 临时生成 MSIX，由 NSIS 嵌入 EXE 后清理。内嵌的 MSIX 为 Windows.Media.Ocr 和无边框截图授权提供包身份。
 
-本地试用时，在 Windows 11 上以管理员身份打开 Windows PowerShell 并安装测试包。
+在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace (MSIX)**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
 
-```powershell
-Add-AppxPackage -Path .\dist\screentrace_0.1.1_x64.msix -AllowUnsigned
-```
-
-升级前从托盘退出旧版，安装后从开始菜单打开 **ScreenTrace (MSIX)**。新版继续使用原来的本机数据目录。正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，再用该证书签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
+正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，在嵌入前用该证书给 MSIX 签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
 
 ## 实机检查
 

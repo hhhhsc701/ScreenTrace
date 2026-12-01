@@ -330,6 +330,20 @@ impl Desktop {
                         } else {
                             self.state.label()
                         };
+                    #[cfg(target_os = "macos")]
+                    match self.state {
+                        CaptureState::Active(crate::activity::TextStatus::PermissionRequired)
+                            if snapshot.settings.recording =>
+                        {
+                            if ui.button("打开屏幕录制设置").small().outline().clicked() {
+                                self.open_screen_recording_settings();
+                            }
+                        }
+                        _ => {
+                            ui.badge(capture_label);
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
                     ui.badge(capture_label);
                     let button = if snapshot.settings.recording {
                         "暂停"
@@ -820,10 +834,18 @@ impl Desktop {
             if !crate::capture::has_permission() {
                 if ui.button("请求屏幕录制权限").outline().clicked() {
                     let granted = crate::capture::request_permission();
-                    self.message = Some((if granted { "屏幕录制权限已授权" } else { "可在系统设置中为 ScreenTrace 开启屏幕录制权限" }.to_owned(), false));
+                    self.message = Some((
+                        if granted {
+                            "屏幕录制权限已授权"
+                        } else {
+                            "请在系统设置中允许 ScreenTrace 录制屏幕，再从菜单栏退出并重新打开应用"
+                        }
+                        .to_owned(),
+                        false,
+                    ));
                 }
                 if ui.button("打开系统设置").ghost().clicked() {
-                    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
+                    self.open_screen_recording_settings();
                 }
             }
         });
@@ -901,6 +923,16 @@ impl Desktop {
                 ));
             }
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_screen_recording_settings(&mut self) {
+        if let Err(error) = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()
+        {
+            self.message = Some((format!("无法打开屏幕录制设置：{error}"), true));
+        }
     }
 
     fn exclusion_row(&self, ui: &mut Ui<'_>, id: &str, name: &str, enabled: bool) {

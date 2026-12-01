@@ -19,22 +19,36 @@ try {
     }
     if (-not $makeAppx) { throw 'Install the Windows SDK to make MakeAppx.exe available.' }
 
+    $makeNsis = (Get-Command 'makensis.exe' -CommandType Application -ErrorAction SilentlyContinue).Source
+    if (-not $makeNsis) {
+        $makeNsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+        if (-not (Test-Path -LiteralPath $makeNsis)) { throw 'Install NSIS to make makensis.exe available.' }
+    }
+
     cargo test --locked
     if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace tests failed.' }
     cargo build --locked --release
     if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace build failed.' }
     $manifest = Join-Path $PSScriptRoot 'msix\AppxManifest.xml'
     $xml = [xml](Get-Content -Raw $manifest)
-    $version = ([version]$xml.Package.Identity.Version).ToString(3)
+    $packageVersion = [version]$xml.Package.Identity.Version
+    $baseName = "screentrace_$($packageVersion.ToString(3))_x64"
     $dist = New-Item -ItemType Directory -Force 'dist'
-    $output = Join-Path $dist.FullName "screentrace_${version}_x64.msix"
     $stage = New-Item -ItemType Directory -Force (Join-Path 'target' "msix-$([guid]::NewGuid())")
     try {
-        Copy-Item $manifest $stage.FullName
-        Copy-Item (Join-Path $PSScriptRoot 'msix\Assets') $stage.FullName -Recurse
-        Copy-Item 'target\release\screentrace.exe' $stage.FullName
-        & $makeAppx pack /o /d $stage.FullName /p $output
+        $payload = New-Item -ItemType Directory (Join-Path $stage.FullName 'payload')
+        Copy-Item $manifest $payload.FullName
+        Copy-Item (Join-Path $PSScriptRoot 'msix\Assets') $payload.FullName -Recurse
+        Copy-Item 'target\release\screentrace.exe' $payload.FullName
+        $msix = Join-Path $stage.FullName "$baseName.msix"
+        $setup = Join-Path $stage.FullName "$baseName-setup.exe"
+        & $makeAppx pack /o /d $payload.FullName /p $msix
         if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace MSIX packaging failed.' }
+
+        $installer = Join-Path $PSScriptRoot 'windows-setup.nsi'
+        & $makeNsis "/DMSIX_PATH=$msix" "/DSETUP_OUTPUT=$setup" "/DPACKAGE_VERSION=$packageVersion" $installer
+        if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace EXE packaging failed.' }
+        Copy-Item -LiteralPath $setup -Destination $dist.FullName -Force
     }
     finally {
         Remove-Item -LiteralPath $stage.FullName -Recurse -Force

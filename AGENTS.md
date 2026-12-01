@@ -11,7 +11,7 @@
 
 ## 平台与屏幕识别
 
-- macOS 支持 14 及以上的 Apple Silicon。通过 `objc2` 系列绑定和 `block2` 调用 AppKit、Core Graphics、ScreenCaptureKit 和 Vision。保留系统屏幕录制授权入口，用 Vision 识别简体中文和英文。
+- macOS 支持 14 及以上的 Apple Silicon。通过 `objc2` 系列绑定和 `block2` 调用 AppKit、Core Graphics、ScreenCaptureKit 和 Vision。按可见窗口的前后顺序选择前台应用的内容窗口，跳过透明窗口和无标题的工具栏。保留系统屏幕录制授权入口，用 Vision 识别简体中文和英文。
 - Windows 支持 Windows 11 x64。通过 `windows` 和 `windows-future` 调用 Windows Graphics Capture、Direct3D 11 和 `Windows.Media.Ocr`。复用采集线程内的系统识别器，使用 Windows 已安装的简体中文和英语 OCR 语言功能。双语结果按画面位置归并，输入尺寸遵守 `OcrEngine::MaxImageDimension`。
 - Windows 无边框截图使用 MSIX 的 `graphicsCaptureWithoutBorder` 能力。由用户在设置中发起 Windows 授权，采集线程查询当前权限，通过后在启动截图会话前关闭边框。授权不可用时继续使用系统边框。 [微软无边框截图说明](https://learn.microsoft.com/windows/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired)
 - Windows 桌面版通过 MSIX 获得 `Windows.Media.Ocr` 所需的包身份。保留 `packaging/msix/AppxManifest.xml` 中对 `%LOCALAPPDATA%\ScreenTrace\ScreenTrace\data` 的虚拟化排除，以沿用旧版的活动库和配置。Windows `0.1.0` 使用过 NSIS 和 Tesseract，`0.1.1` 起以 MSIX 和系统 OCR 为准。 [微软 WinRT 桌面 API 说明](https://learn.microsoft.com/windows/apps/desktop/modernize/desktop-to-uwp-supported-api#apis-that-require-package-identity)
@@ -35,8 +35,8 @@
   ```
 
 - macOS 使用 Xcode Command Line Tools 和 CI 中配置的 `cargo-packager 0.11.8`，以 `MACOSX_DEPLOYMENT_TARGET=14.0` 构建 DMG，产物放入 `dist`。可用 `plutil` 核对应用元数据，用 `hdiutil verify` 核对磁盘镜像。本地安装在 `.tooling/rust` 下的 Rust 工具链可按 `README.md` 加载。
-- Windows 原生构建使用 `x86_64-pc-windows-msvc`、Visual Studio C++ Build Tools、Windows SDK 和 PowerShell 7。运行 `./packaging/build-windows.ps1`，脚本测试、编译并通过 `MakeAppx.exe` 生成 MSIX。Windows 发布版本同时核对 Cargo 和 MSIX 清单。
-- 在 Mac 上验证 Windows 目标时可用 `cargo xwin build`、`cargo xwin clippy`、Clang 和 LLD。MSIX 可用 `unzip -t` 和 Python `zipfile` 检查 x64 可执行文件、包清单和 `AppxBlockMap.xml`。安装、包身份、系统语言功能、实际采集及升级后读取旧库需要 Windows 11 实机验收。跨平台打包入口见 `.github/workflows/build.yml`。
+- Windows 原生构建使用 `x86_64-pc-windows-msvc`、Visual Studio C++ Build Tools、Windows SDK、PowerShell 7 和 NSIS 3.13。运行 `./packaging/build-windows.ps1`，脚本测试、编译并通过 `MakeAppx.exe` 在临时目录生成 MSIX，嵌入 NSIS 安装程序后清理。`dist` 和 CI 只交付 `-setup.exe`。安装程序用系统自带的 Windows PowerShell 注册内嵌的 MSIX。Windows 发布版本同时核对 Cargo 和 MSIX 清单。
+- 在 Mac 上验证 Windows 目标时可用 `cargo xwin build`、`cargo xwin clippy`、Clang 和 LLD。可以用 Microsoft MSIX SDK 的 `makemsix pack` 打包测试版，再用 `makemsix unpack -ss` 验证。MSIX 也可用 `unzip -t` 和 Python `zipfile` 检查 x64 可执行文件、包清单和 `AppxBlockMap.xml`。安装、包身份、系统语言功能、实际采集及升级后读取旧库需要 Windows 11 实机验收。跨平台打包入口见 `.github/workflows/build.yml`。
 - OCR 回归测试优先使用 CPUI `Offscreen` 生成的合成图，HTTP 测试使用本地模拟接口。macOS OCR 性能可用 Swift 调用 Vision，配合 `/usr/bin/time -l` 测量合成图。报告数据时注明平台、图片尺寸和测试范围。检查窗口驻留与重新打开时可用原生事件循环测试或 Codex 的 `cua_repl`。交付时如实写明已执行的测试和待验收项。
 
 ## 表达规范

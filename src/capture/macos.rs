@@ -8,11 +8,14 @@ use objc2::{
     rc::{Retained, autoreleasepool},
 };
 use objc2_app_kit::NSWorkspace;
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect, CGSize,
+};
 use objc2_core_graphics::{
     CGEventSource, CGEventSourceStateID, CGEventType, CGImage, CGPreflightScreenCaptureAccess,
-    CGRequestScreenCaptureAccess, CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID,
+    CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess,
+    CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha,
+    kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID,
     kCGWindowSharingState,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString};
@@ -107,34 +110,61 @@ pub fn foreground() -> Option<Foreground<Window>> {
     })
 }
 
+type WindowInfo = CFDictionary<CFString, CFType>;
+
 fn front_window(pid: i32) -> Option<(Window, Option<String>)> {
     let windows = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
     )?;
     // The window list is documented as an array of CFDictionary values.
-    let windows: CFRetained<objc2_core_foundation::CFArray<CFDictionary<CFString, CFType>>> =
-        unsafe { CFRetained::cast_unchecked(windows) };
-    for window in windows.iter() {
-        let number = |key: &CFString| {
+    let windows: CFRetained<CFArray<WindowInfo>> = unsafe { CFRetained::cast_unchecked(windows) };
+    select_window(&windows, pid)
+}
+
+fn select_window(windows: &CFArray<WindowInfo>, pid: i32) -> Option<(Window, Option<String>)> {
+    // Core Graphics lists the windows from front to back.
+    windows.iter().find_map(|window| {
+        let integer = |key: &CFString| {
             window
                 .get(key)
-                .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+                .and_then(|value| value.downcast_ref::<CFNumber>()?.as_i64())
         };
         // These are process-lifetime CFString constants exported by Core Graphics.
-        if unsafe { number(kCGWindowOwnerPID) } != Some(i64::from(pid))
-            || unsafe { number(kCGWindowLayer) } != Some(0)
+        if unsafe { integer(kCGWindowOwnerPID) } != Some(i64::from(pid))
+            || unsafe { integer(kCGWindowLayer) } != Some(0)
         {
-            continue;
+            return None;
         }
-        let id = u32::try_from(unsafe { number(kCGWindowNumber) }?).ok()?;
-        let readable = unsafe { number(kCGWindowSharingState) } != Some(0);
+        let id = u32::try_from(unsafe { integer(kCGWindowNumber) }?).ok()?;
+        let readable = unsafe { integer(kCGWindowSharingState) } != Some(0);
+        let alpha = window
+            .get(unsafe { kCGWindowAlpha })
+            .and_then(|value| value.downcast_ref::<CFNumber>()?.as_f64())
+            .unwrap_or(1.0);
+        let bounds = window.get(unsafe { kCGWindowBounds })?;
+        let bounds = bounds.downcast_ref::<CFDictionary>()?;
+        let mut rect = CGRect::ZERO;
+        // The window server supplies a rectangle dictionary for kCGWindowBounds.
+        if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) } {
+            return None;
+        }
         let title = window
             .get(unsafe { kCGWindowName })
-            .and_then(|title| title.downcast_ref::<CFString>().map(ToString::to_string));
-        return Some((Window { pid, id, readable }, title));
-    }
-    None
+            .and_then(|title| title.downcast_ref::<CFString>().map(ToString::to_string))
+            .filter(|title| !title.trim().is_empty());
+        is_content_window(rect.size, alpha, title.is_some())
+            .then_some((Window { pid, id, readable }, title))
+    })
+}
+
+fn is_content_window(size: CGSize, alpha: f64, has_title: bool) -> bool {
+    let short_side = size.width.min(size.height);
+    let long_side = size.width.max(size.height);
+    // Full-screen apps can put untitled toolbar strips ahead of the document window.
+    alpha > 0.0
+        && short_side >= 32.0
+        && (has_title || (long_side >= 128.0 && long_side <= 10.0 * short_side))
 }
 
 // CGImage is immutable. The callback retains it before transferring ownership to the OCR thread.
@@ -156,23 +186,30 @@ pub fn recognize(foreground: &Foreground<Window>, allowed: &Permit) -> Recogniti
     if !allowed() || inactive().is_some() {
         return Recognition::status(TextStatus::WindowUnavailable);
     }
-    let Some(frame) = screenshot(window, allowed.clone()) else {
-        return Recognition::status(TextStatus::WindowUnavailable);
+    let frame = screenshot(window, allowed.clone());
+    let Some(Frame {
+        image: Some(image),
+        title,
+    }) = frame
+    else {
+        let status = if has_permission() {
+            TextStatus::WindowUnavailable
+        } else {
+            TextStatus::PermissionRequired
+        };
+        return Recognition {
+            title: frame.and_then(|frame| frame.title),
+            text: None,
+            state: CaptureState::Active(status),
+        };
     };
     if !allowed() || inactive().is_some() || !still_front(window) {
         return Recognition::status(TextStatus::WindowUnavailable);
     }
-    let Some(image) = frame.image else {
-        return Recognition {
-            title: frame.title,
-            text: None,
-            state: CaptureState::Active(TextStatus::WindowUnavailable),
-        };
-    };
     match text(&image.0) {
-        Some(text) => Recognition::text(text, frame.title),
+        Some(text) => Recognition::text(text, title),
         None => Recognition {
-            title: frame.title,
+            title,
             text: None,
             state: CaptureState::Active(TextStatus::OcrFailed),
         },
@@ -194,10 +231,12 @@ fn screenshot(window: Window, allowed: Permit) -> Option<Frame> {
             let Some(content) = (unsafe { content.as_ref() }) else {
                 return;
             };
-            let Some(selected) = (unsafe { content.windows() })
-                .iter()
-                .find(|entry| unsafe { entry.windowID() } == window.id)
-            else {
+            let Some(selected) = (unsafe { content.windows() }).iter().find(|entry| unsafe {
+                entry.windowID() == window.id
+                    && entry
+                        .owningApplication()
+                        .is_none_or(|app| app.processID() == window.pid)
+            }) else {
                 return;
             };
             if !allowed() || inactive().is_some() || !still_front(window) {
@@ -289,7 +328,68 @@ fn recognize_text(handler: &VNImageRequestHandler) -> Result<String, Retained<NS
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_core_foundation::CGPoint;
+    use objc2_core_graphics::CGRectCreateDictionaryRepresentation;
     use objc2_foundation::NSData;
+
+    fn window_info(
+        id: i32,
+        size: CGSize,
+        alpha: f64,
+        title: &str,
+        sharing: i32,
+    ) -> CFRetained<WindowInfo> {
+        let bounds = CGRectCreateDictionaryRepresentation(CGRect::new(CGPoint::ZERO, size));
+        // Match the keys and types in a Core Graphics window description.
+        let keys = unsafe {
+            [
+                kCGWindowOwnerPID,
+                kCGWindowLayer,
+                kCGWindowNumber,
+                kCGWindowBounds,
+                kCGWindowAlpha,
+                kCGWindowName,
+                kCGWindowSharingState,
+            ]
+        };
+        WindowInfo::from_slices(
+            &keys,
+            &[
+                CFNumber::new_i32(123).as_ref(),
+                CFNumber::new_i32(0).as_ref(),
+                CFNumber::new_i32(id).as_ref(),
+                bounds.as_ref(),
+                CFNumber::new_f64(alpha).as_ref(),
+                CFString::from_str(title).as_ref(),
+                CFNumber::new_i32(sharing).as_ref(),
+            ],
+        )
+    }
+
+    #[test]
+    fn selects_content_behind_full_screen_toolbars() {
+        let chrome_menu = window_info(93, CGSize::new(2560.0, 47.0), 1.0, "", 1);
+        let chrome_tabs = window_info(95, CGSize::new(2560.0, 115.0), 1.0, "", 1);
+        let transparent_overlay = window_info(556, CGSize::new(1710.0, 1073.0), 0.0, "", 1);
+        let main = window_info(92, CGSize::new(2560.0, 1440.0), 1.0, "Work report", 1);
+        let windows =
+            CFArray::from_objects(&[&*chrome_menu, &*chrome_tabs, &*transparent_overlay, &*main]);
+        let (selected, title) = select_window(&windows, 123).unwrap();
+        assert_eq!(selected.id, 92);
+        assert!(selected.readable);
+        assert_eq!(title.as_deref(), Some("Work report"));
+        assert!(select_window(&windows, 456).is_none());
+    }
+
+    #[test]
+    fn keeps_compact_protected_window_in_front() {
+        let dialog = window_info(8, CGSize::new(104.0, 106.0), 1.0, "Protected dialog", 0);
+        let main = window_info(9, CGSize::new(1000.0, 700.0), 1.0, "Work report", 1);
+        let windows = CFArray::from_objects(&[&*dialog, &*main]);
+        let (selected, _) = select_window(&windows, 123).unwrap();
+        assert_eq!(selected.id, 8);
+        assert!(!selected.readable);
+    }
 
     struct ExampleText;
 
