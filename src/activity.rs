@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
@@ -7,8 +8,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const OCR_LIMIT: usize = 16_000;
-pub const SAMPLE_INTERVAL_SECONDS: u64 = 30;
 pub const IDLE_LIMIT_SECONDS: u64 = 300;
+
+pub const fn default_sample_interval_seconds() -> NonZeroU32 {
+    NonZeroU32::new(30).unwrap()
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +162,8 @@ pub struct AutoSchedule {
 pub struct Settings {
     pub timezone: Tz,
     pub recording: bool,
+    #[serde(default = "default_sample_interval_seconds")]
+    pub sample_interval_seconds: NonZeroU32,
     pub exclusions: HashSet<String>,
     pub provider: Option<Provider>,
     pub daily_time: NaiveTime,
@@ -173,6 +179,7 @@ impl Default for Settings {
         Self {
             timezone,
             recording: false,
+            sample_interval_seconds: default_sample_interval_seconds(),
             exclusions: HashSet::new(),
             provider: None,
             daily_time: NaiveTime::from_hms_opt(18, 0, 0).unwrap(),

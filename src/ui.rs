@@ -102,6 +102,7 @@ struct Desktop {
     generating: bool,
     retry: bool,
     configuration: Configuration,
+    sample_interval_input: String,
     exclusion: String,
     message: Option<(String, bool)>,
     #[cfg(target_os = "windows")]
@@ -142,6 +143,7 @@ impl Desktop {
                 daily_time: "18:00".to_owned(),
                 auto: false,
             },
+            sample_interval_input: String::new(),
             exclusion: String::new(),
             message: None,
             #[cfg(target_os = "windows")]
@@ -163,6 +165,8 @@ impl Desktop {
                         self.summary.dates = Some((today, today));
                         self.timeline.devices.insert(snapshot.device.id);
                         self.summary.devices.insert(snapshot.device.id);
+                        self.sample_interval_input =
+                            snapshot.settings.sample_interval_seconds.to_string();
                         refresh = true;
                     }
                     self.timeline
@@ -799,6 +803,18 @@ impl Desktop {
 
     fn capture_settings(&mut self, ui: &mut Ui<'_>, snapshot: &Snapshot) {
         ui.heading("采集与应用排除");
+        ui.row().items_center().gap(8).children(|ui| {
+            ui.text("采集间隔（秒）");
+            ui.text_input(&mut self.sample_interval_input).w(110);
+            if ui.button("保存采集间隔").outline().clicked() {
+                match self.sample_interval_input.trim().parse() {
+                    Ok(seconds) => self.actions.send(Command::SetSampleInterval(seconds)),
+                    Err(_) => {
+                        self.message = Some(("采集间隔请输入大于 0 的整数秒".to_owned(), true))
+                    }
+                }
+            }
+        });
         #[cfg(target_os = "macos")]
         ui.row().items_center().gap(8).children(|ui| {
             if !crate::capture::has_permission() {

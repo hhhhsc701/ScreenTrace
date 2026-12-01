@@ -441,6 +441,28 @@ mod tests {
     }
 
     #[test]
+    fn older_databases_default_to_30_seconds_and_save_custom_intervals() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("activity.sqlite3");
+        let store = Store::open(&path).unwrap();
+        store.db.execute(
+            "UPDATE configuration SET body = json_remove(body, '$.sample_interval_seconds') WHERE id = 1",
+            [],
+        ).unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.settings.sample_interval_seconds.get(), 30);
+        let mut settings = store.settings.clone();
+        settings.sample_interval_seconds = "12".parse().unwrap();
+        store.set_settings(settings).unwrap();
+        drop(store);
+
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.settings.sample_interval_seconds.get(), 12);
+    }
+
+    #[test]
     fn imports_preserve_source_deduplicate_and_roll_back_on_bad_lines() {
         let mut source = in_memory();
         let mut destination = in_memory();

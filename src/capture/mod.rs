@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -6,7 +7,8 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::activity::{
-    Activity, ActivityKey, OCR_LIMIT, SAMPLE_INTERVAL_SECONDS, TextStatus, clipped, utc_now,
+    Activity, ActivityKey, OCR_LIMIT, Settings, TextStatus, clipped,
+    default_sample_interval_seconds, utc_now,
 };
 
 #[cfg(target_os = "macos")]
@@ -89,12 +91,31 @@ impl Recognition {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Policy {
     enabled: bool,
     excluded: HashSet<String>,
+    sample_interval_seconds: NonZeroU32,
     generation: u64,
     stopped: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            excluded: HashSet::new(),
+            sample_interval_seconds: default_sample_interval_seconds(),
+            generation: 0,
+            stopped: false,
+        }
+    }
+}
+
+impl Policy {
+    fn wait_after(&self, elapsed: Duration) -> Duration {
+        Duration::from_secs(self.sample_interval_seconds.get().into()).saturating_sub(elapsed)
+    }
 }
 
 pub struct CaptureEvent {
@@ -107,12 +128,17 @@ pub struct Control(Arc<(Mutex<Policy>, Condvar)>);
 type Permit = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl Control {
-    pub fn configure(&self, enabled: bool, excluded: HashSet<String>) {
+    pub fn configure(&self, settings: &Settings) {
         let mut policy = self.0.0.lock().unwrap();
-        if policy.enabled != enabled || policy.excluded != excluded {
-            policy.enabled = enabled;
-            policy.excluded = excluded;
+        let scope_changed =
+            policy.enabled != settings.recording || policy.excluded != settings.exclusions;
+        if scope_changed {
+            policy.enabled = settings.recording;
+            policy.excluded.clone_from(&settings.exclusions);
             policy.generation = policy.generation.wrapping_add(1);
+        }
+        if scope_changed || policy.sample_interval_seconds != settings.sample_interval_seconds {
+            policy.sample_interval_seconds = settings.sample_interval_seconds;
             self.0.1.notify_one();
         }
     }
@@ -141,7 +167,7 @@ pub fn start(device_id: Uuid, emit: impl Fn(CaptureEvent) + Send + 'static) -> R
         .name("screentrace-capture".to_owned())
         .spawn(move || {
             let (lock, changed) = &*config;
-            let mut next_sample = Instant::now();
+            let mut last_sample_started = Instant::now();
             let mut seen = None;
             loop {
                 let mut policy = lock.lock().unwrap();
@@ -149,7 +175,7 @@ pub fn start(device_id: Uuid, emit: impl Fn(CaptureEvent) + Send + 'static) -> R
                     if !policy.enabled {
                         policy = changed.wait(policy).unwrap();
                     } else {
-                        let wait = next_sample.saturating_duration_since(Instant::now());
+                        let wait = policy.wait_after(last_sample_started.elapsed());
                         if wait.is_zero() {
                             break;
                         }
@@ -163,7 +189,7 @@ pub fn start(device_id: Uuid, emit: impl Fn(CaptureEvent) + Send + 'static) -> R
                 drop(policy);
                 let policy = snapshot;
                 seen = Some(policy.generation);
-                next_sample = Instant::now() + Duration::from_secs(SAMPLE_INTERVAL_SECONDS);
+                last_sample_started = Instant::now();
                 let live = config.clone();
                 let generation = policy.generation;
                 let allowed: Permit = Arc::new(move || {
@@ -229,3 +255,40 @@ fn sample(device_id: Uuid, policy: &Policy, allowed: Permit) -> (CaptureState, O
 pub use macos::{has_permission, request_permission};
 #[cfg(target_os = "windows")]
 pub use windows::BorderlessRequest;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_changes_reschedule_without_invalidating_the_current_sample() {
+        let control = Control(Arc::new((Mutex::new(Policy::default()), Condvar::new())));
+        let mut settings = Settings {
+            recording: true,
+            ..Settings::default()
+        };
+        control.configure(&settings);
+        let generation = control.0.0.lock().unwrap().generation;
+        let elapsed = Duration::from_secs(20);
+
+        settings.sample_interval_seconds = NonZeroU32::new(10).unwrap();
+        control.configure(&settings);
+        assert!(control.is_current(generation));
+        assert_eq!(
+            control.0.0.lock().unwrap().wait_after(elapsed),
+            Duration::ZERO
+        );
+
+        settings.sample_interval_seconds = NonZeroU32::new(60).unwrap();
+        control.configure(&settings);
+        assert!(control.is_current(generation));
+        assert_eq!(
+            control.0.0.lock().unwrap().wait_after(elapsed),
+            Duration::from_secs(40)
+        );
+
+        settings.recording = false;
+        control.configure(&settings);
+        assert!(!control.is_current(generation));
+    }
+}
