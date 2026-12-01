@@ -11,6 +11,7 @@ chrono-tz = { version = "0.10", features = ["serde"] }
 cpui = { version = "=0.1.1", features = ["png"] }
 directories = "6"
 iana-time-zone = "0.1"
+png = "0.18"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -55,9 +56,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-png = "0.18"
 
 [patch.crates-io]
 cpui = { path = "vendor/cpui" }

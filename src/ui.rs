@@ -1,7 +1,8 @@
 use std::collections::HashSet;
+use std::io::Cursor;
 use std::sync::{Arc, mpsc};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use chrono::{Datelike, NaiveDate, Utc};
 use cpui::{App, AppHandle, Date, FileDialog, Locale, Options, Ui, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
@@ -16,6 +17,8 @@ use crate::worker::{self, Actions, Command, Configuration, Preview, Snapshot, Up
 
 const FILE_DIALOG: &str = "screen-trace-file";
 const DELETE_DIALOG: &str = "screen-trace-delete";
+#[cfg(target_os = "windows")]
+const WINDOWS_ICON: &[u8] = include_bytes!("../packaging/msix/Assets/Square44x44Logo.png");
 
 cpui::actions! {
     enum WindowAction {
@@ -30,11 +33,16 @@ pub fn run() -> Result<()> {
 }
 
 fn window_options() -> Options {
-    Options::new("ScreenTrace")
+    let options = Options::new("ScreenTrace")
         .size(1120, 760)
         .min_size(864, 570)
         .locale(Locale::for_language("zh-CN").unwrap_or_else(Locale::system))
-        .keymap(cpui::Keymap::new().bind("mod-w", WindowAction::Close))
+        .keymap(cpui::Keymap::new().bind("mod-w", WindowAction::Close));
+    #[cfg(target_os = "windows")]
+    if let Ok(icon) = cpui::Bitmap::from_png(WINDOWS_ICON) {
+        return options.icon(icon);
+    }
+    options
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1045,25 +1053,26 @@ impl Tray {
 }
 
 fn tray_icon() -> Result<Icon> {
-    let mut rgba = Vec::with_capacity(22 * 22 * 4);
-    let color = if cfg!(target_os = "macos") {
-        [0, 0, 0]
-    } else {
-        [81, 178, 252]
-    };
-    for y in 0..22 {
-        for x in 0..22 {
-            let frame = (2..20).contains(&x) && (3..17).contains(&y) && !(4..18).contains(&x)
-                || ((4..18).contains(&x) && [3, 4, 15, 16].contains(&y));
-            let bars = (6..16).contains(&x) && [7, 8, 11, 12].contains(&y);
-            let base = (7..15).contains(&x) && y == 19;
-            rgba.extend_from_slice(&[
-                color[0],
-                color[1],
-                color[2],
-                if frame || bars || base { 255 } else { 0 },
-            ]);
-        }
-    }
-    Ok(Icon::from_rgba(rgba, 22, 22)?)
+    #[cfg(target_os = "macos")]
+    let bytes = include_bytes!("../packaging/ScreenTrace-tray-template.png").as_slice();
+    #[cfg(target_os = "windows")]
+    let bytes = WINDOWS_ICON;
+
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info()?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| anyhow!("托盘图标尺寸无效"))?;
+    let mut rgba = vec![0; size];
+    let frame = reader.next_frame(&mut rgba)?;
+    ensure!(
+        frame.color_type == png::ColorType::Rgba && frame.bit_depth == png::BitDepth::Eight,
+        "托盘图标需要使用 8 位 RGBA PNG"
+    );
+    rgba.truncate(frame.buffer_size());
+    Ok(Icon::from_rgba_with_scale(
+        rgba,
+        frame.width,
+        frame.height,
+        2.0,
+    )?)
 }
