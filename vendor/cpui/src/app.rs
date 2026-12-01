@@ -62,6 +62,9 @@ pub trait App: 'static {
     /// Called on the event-loop thread when work finishes, even without open windows.
     fn woken(&mut self) {}
 
+    /// Called on the event-loop thread just before the application exits.
+    fn exiting(&mut self) {}
+
     /// Whether closing the last window leaves the event loop running.
     fn keep_running_after_last_window(&self) -> bool {
         false

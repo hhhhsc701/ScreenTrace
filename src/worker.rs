@@ -8,6 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -141,7 +142,7 @@ impl Updates {
     }
 }
 
-pub fn start() -> Result<(Actions, mpsc::Receiver<Update>, WakeSlot)> {
+pub fn start() -> Result<(Actions, mpsc::Receiver<Update>, WakeSlot, JoinHandle<()>)> {
     let (sender, messages) = mpsc::channel();
     let (updates, receiver) = mpsc::channel();
     let wake = WakeSlot::default();
@@ -150,7 +151,7 @@ pub fn start() -> Result<(Actions, mpsc::Receiver<Update>, WakeSlot)> {
         sender: updates,
         wake: wake.clone(),
     };
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("screentrace-storage".to_owned())
         .spawn(move || {
             let result = Worker::new(sender, &updates).and_then(|worker| worker.run(messages));
@@ -158,7 +159,7 @@ pub fn start() -> Result<(Actions, mpsc::Receiver<Update>, WakeSlot)> {
                 updates.send(Update::Fatal(format!("{error:#}")));
             }
         })?;
-    Ok((actions, receiver, wake))
+    Ok((actions, receiver, wake, thread))
 }
 
 #[derive(Clone)]

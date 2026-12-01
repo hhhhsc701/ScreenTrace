@@ -14,6 +14,8 @@ ScreenTrace 用 Rust 和 CPUI 在本机记录前台应用、窗口标题和识�
 
 macOS 如果在更新后提示打开屏幕录制设置，请允许应用程序目录里的 ScreenTrace，再从菜单栏退出并重新打开。授权后，新采集的活动可以显示识别文字。
 
+更新时运行新版安装程序即可。安装程序会关闭正在运行的 ScreenTrace，安装完成后重新打开。记录会按原来的设置继续，更新期间会短暂停止采集。
+
 关闭主窗口后记录会继续。菜单栏或系统托盘可以打开主窗口、暂停记录或退出。设置页可登记排除应用，活动页可按日期或设备删除记录。API 密钥由 macOS 钥匙串或 Windows 凭据管理器保存。
 
 Windows 使用系统的 `Windows.Media.Ocr`。在 Windows 设置的时间和语言 → 语言和区域中，打开简体中文或英语的语言选项，安装光学字符识别功能。两种语言都可用时，应用合并同一窗口中的中英文识别结果。
@@ -37,8 +39,12 @@ export PATH="$CARGO_HOME/bin:$PWD/.tooling/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo test --locked
 cargo install cargo-packager --version 0.11.8 --locked
-cargo packager --release --formats dmg --out-dir dist
+bash ./packaging/build-macos.sh
 ```
+
+打开 `dist` 中的 DMG，运行里面的 `ScreenTrace.pkg`，将应用安装或更新到 `/Applications/ScreenTrace.app`。
+
+分发签名版本时，用 `MACOS_HELPER_SIGNING_IDENTITY` 指定签署安装辅助程序的 Developer ID Application 证书，用 `MACOS_INSTALLER_SIGNING_IDENTITY` 指定签署 PKG 的 Developer ID Installer 证书。应用本体的签名仍通过 `cargo-packager` 配置。
 
 ### Windows 11 x64
 
@@ -50,7 +56,7 @@ cargo packager --release --formats dmg --out-dir dist
 
 脚本运行测试，并将 Windows 安装程序 `-setup.exe` 放入 `dist`。构建时用 MakeAppx 临时生成 MSIX，由 NSIS 嵌入 EXE 后清理。内嵌的 MSIX 为 Windows.Media.Ocr 和无边框截图授权提供包身份。
 
-在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
+在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。首次安装后，从开始菜单打开 **ScreenTrace**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
 
 正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，在嵌入前用该证书给 MSIX 签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
 

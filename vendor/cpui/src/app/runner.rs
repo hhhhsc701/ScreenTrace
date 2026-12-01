@@ -248,6 +248,10 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> ApplicationHandler<Event> for Runner<A> {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.exiting();
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         let trace = self.shared.trace;
         match event {
