@@ -50,7 +50,7 @@ cargo packager --release --formats dmg --out-dir dist
 
 脚本运行测试，并将 Windows 安装程序 `-setup.exe` 放入 `dist`。构建时用 MakeAppx 临时生成 MSIX，由 NSIS 嵌入 EXE 后清理。内嵌的 MSIX 为 Windows.Media.Ocr 和无边框截图授权提供包身份。
 
-在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace (MSIX)**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
+在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
 
 正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，在嵌入前用该证书给 MSIX 签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
 
