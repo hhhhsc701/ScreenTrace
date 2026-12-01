@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -49,6 +50,7 @@ pub struct Preview {
 
 pub enum Command {
     SetRecording(bool),
+    SetSampleInterval(NonZeroU32),
     SetExclusion(String, bool),
     Configure(Configuration),
     Timeline {
@@ -211,7 +213,7 @@ impl<'a> Worker<'a> {
         let capture = capture::start(store.device.id, move |event| {
             let _ = sink.send(Message::Capture(event));
         })?;
-        capture.configure(store.settings.recording, store.settings.exclusions.clone());
+        capture.configure(&store.settings);
         let has_key = store
             .settings
             .provider
@@ -271,6 +273,13 @@ impl<'a> Worker<'a> {
                 let mut settings = self.store.settings.clone();
                 settings.recording = enabled;
                 self.apply_settings(settings)?;
+            }
+            Command::SetSampleInterval(seconds) => {
+                let mut settings = self.store.settings.clone();
+                settings.sample_interval_seconds = seconds;
+                self.apply_settings(settings)?;
+                self.updates
+                    .send(Update::Notice(format!("采集间隔已设为 {seconds} 秒")));
             }
             Command::SetExclusion(id, excluded) => {
                 let id = id.trim().to_owned();
@@ -368,9 +377,7 @@ impl<'a> Worker<'a> {
                 .store(true, Ordering::Release);
         }
         self.store.set_settings(settings)?;
-        let settings = &self.store.settings;
-        self.capture
-            .configure(settings.recording, settings.exclusions.clone());
+        self.capture.configure(&self.store.settings);
         self.publish_view()
     }
 

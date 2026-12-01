@@ -26,10 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - run: choco install nsis --version=3.13.0 --yes --no-progress
       - shell: pwsh
         run: ./packaging/build-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: ScreenTrace-Windows-x64
-          path: dist/**/*.msix
+          path: dist/*-setup.exe
           if-no-files-found: error

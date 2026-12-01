@@ -1,7 +1,8 @@
 use std::collections::HashSet;
+use std::io::Cursor;
 use std::sync::{Arc, mpsc};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use chrono::{Datelike, NaiveDate, Utc};
 use cpui::{App, AppHandle, Date, FileDialog, Locale, Options, Ui, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
@@ -9,6 +10,8 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use uuid::Uuid;
 
 use crate::activity::{Activity, ActivityKey, Dates, Device, clipped};
+#[cfg(target_os = "windows")]
+use crate::capture::BorderlessRequest;
 use crate::capture::CaptureState;
 use crate::reports::{Category, Report};
 use crate::store::PAGE_SIZE;
@@ -16,6 +19,8 @@ use crate::worker::{self, Actions, Command, Configuration, Preview, Snapshot, Up
 
 const FILE_DIALOG: &str = "screen-trace-file";
 const DELETE_DIALOG: &str = "screen-trace-delete";
+#[cfg(target_os = "windows")]
+const WINDOWS_ICON: &[u8] = include_bytes!("../packaging/msix/Assets/Square44x44Logo.png");
 
 cpui::actions! {
     enum WindowAction {
@@ -30,11 +35,16 @@ pub fn run() -> Result<()> {
 }
 
 fn window_options() -> Options {
-    Options::new("ScreenTrace")
+    let options = Options::new("ScreenTrace")
         .size(1120, 760)
         .min_size(864, 570)
         .locale(Locale::for_language("zh-CN").unwrap_or_else(Locale::system))
-        .keymap(cpui::Keymap::new().bind("mod-w", WindowAction::Close))
+        .keymap(cpui::Keymap::new().bind("mod-w", WindowAction::Close));
+    #[cfg(target_os = "windows")]
+    if let Ok(icon) = cpui::Bitmap::from_png(WINDOWS_ICON) {
+        return options.icon(icon);
+    }
+    options
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -92,8 +102,11 @@ struct Desktop {
     generating: bool,
     retry: bool,
     configuration: Configuration,
+    sample_interval_input: String,
     exclusion: String,
     message: Option<(String, bool)>,
+    #[cfg(target_os = "windows")]
+    borderless_request: Option<BorderlessRequest>,
     fatal: Option<String>,
     dialog: Option<FileAction>,
     delete: Option<(Option<Dates>, Vec<Uuid>)>,
@@ -130,8 +143,11 @@ impl Desktop {
                 daily_time: "18:00".to_owned(),
                 auto: false,
             },
+            sample_interval_input: String::new(),
             exclusion: String::new(),
             message: None,
+            #[cfg(target_os = "windows")]
+            borderless_request: None,
             fatal: None,
             dialog: None,
             delete: None,
@@ -149,6 +165,8 @@ impl Desktop {
                         self.summary.dates = Some((today, today));
                         self.timeline.devices.insert(snapshot.device.id);
                         self.summary.devices.insert(snapshot.device.id);
+                        self.sample_interval_input =
+                            snapshot.settings.sample_interval_seconds.to_string();
                         refresh = true;
                     }
                     self.timeline
@@ -217,6 +235,18 @@ impl Desktop {
         }
         if refresh {
             self.refresh();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(result) = self
+            .borderless_request
+            .as_ref()
+            .and_then(BorderlessRequest::result)
+        {
+            self.borderless_request = None;
+            self.message = Some(match result {
+                Ok(()) => ("Windows 已授权无边框截图".to_owned(), false),
+                Err(error) => (format!("{error:#}"), true),
+            });
         }
         if let Some(tray) = &self.tray {
             let recording = self
@@ -300,6 +330,20 @@ impl Desktop {
                         } else {
                             self.state.label()
                         };
+                    #[cfg(target_os = "macos")]
+                    match self.state {
+                        CaptureState::Active(crate::activity::TextStatus::PermissionRequired)
+                            if snapshot.settings.recording =>
+                        {
+                            if ui.button("打开屏幕录制设置").small().outline().clicked() {
+                                self.open_screen_recording_settings();
+                            }
+                        }
+                        _ => {
+                            ui.badge(capture_label);
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
                     ui.badge(capture_label);
                     let button = if snapshot.settings.recording {
                         "暂停"
@@ -773,20 +817,69 @@ impl Desktop {
 
     fn capture_settings(&mut self, ui: &mut Ui<'_>, snapshot: &Snapshot) {
         ui.heading("采集与应用排除");
+        ui.row().items_center().gap(8).children(|ui| {
+            ui.text("采集间隔（秒）");
+            ui.text_input(&mut self.sample_interval_input).w(110);
+            if ui.button("保存采集间隔").outline().clicked() {
+                match self.sample_interval_input.trim().parse() {
+                    Ok(seconds) => self.actions.send(Command::SetSampleInterval(seconds)),
+                    Err(_) => {
+                        self.message = Some(("采集间隔请输入大于 0 的整数秒".to_owned(), true))
+                    }
+                }
+            }
+        });
         #[cfg(target_os = "macos")]
         ui.row().items_center().gap(8).children(|ui| {
             if !crate::capture::has_permission() {
                 if ui.button("请求屏幕录制权限").outline().clicked() {
                     let granted = crate::capture::request_permission();
-                    self.message = Some((if granted { "屏幕录制权限已授权" } else { "可在系统设置中为 ScreenTrace 开启屏幕录制权限" }.to_owned(), false));
+                    self.message = Some((
+                        if granted {
+                            "屏幕录制权限已授权"
+                        } else {
+                            "请在系统设置中允许 ScreenTrace 录制屏幕，再从菜单栏退出并重新打开应用"
+                        }
+                        .to_owned(),
+                        false,
+                    ));
                 }
                 if ui.button("打开系统设置").ghost().clicked() {
-                    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
+                    self.open_screen_recording_settings();
                 }
             }
         });
         #[cfg(target_os = "windows")]
         {
+            ui.text("Windows 授权后，ScreenTrace 截图时可隐藏系统黄色边框。")
+                .muted()
+                .w_fill();
+            ui.row().items_center().gap(8).children(|ui| {
+                let pending = self.borderless_request.is_some();
+                let label = if pending {
+                    "等待 Windows 授权"
+                } else {
+                    "授权无边框截图"
+                };
+                if ui.button(label).outline().disabled(pending).clicked() {
+                    let wake = self.wake.clone();
+                    match BorderlessRequest::start(move || {
+                        if let Some(handle) = &*wake.lock().unwrap() {
+                            handle.wake();
+                        }
+                    }) {
+                        Ok(request) => self.borderless_request = Some(request),
+                        Err(error) => self.message = Some((format!("{error:#}"), true)),
+                    }
+                }
+                if ui.button("打开 Windows 截图边框设置").ghost().clicked()
+                    && let Err(error) = std::process::Command::new("explorer.exe")
+                        .arg("ms-settings:privacy-graphicscapturewithoutborder")
+                        .spawn()
+                {
+                    self.message = Some((format!("无法打开 Windows 截图边框设置：{error}"), true));
+                }
+            });
             ui.text("Windows OCR 使用系统已安装的光学字符识别语言功能。可在语言选项中添加简体中文和英语的 OCR 功能。").muted().w_fill();
             if ui.button("打开 Windows 语言设置").outline().clicked()
                 && let Err(error) = std::process::Command::new("explorer.exe")
@@ -830,6 +923,16 @@ impl Desktop {
                 ));
             }
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_screen_recording_settings(&mut self) {
+        if let Err(error) = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()
+        {
+            self.message = Some((format!("无法打开屏幕录制设置：{error}"), true));
+        }
     }
 
     fn exclusion_row(&self, ui: &mut Ui<'_>, id: &str, name: &str, enabled: bool) {
@@ -1045,25 +1148,26 @@ impl Tray {
 }
 
 fn tray_icon() -> Result<Icon> {
-    let mut rgba = Vec::with_capacity(22 * 22 * 4);
-    let color = if cfg!(target_os = "macos") {
-        [0, 0, 0]
-    } else {
-        [81, 178, 252]
-    };
-    for y in 0..22 {
-        for x in 0..22 {
-            let frame = (2..20).contains(&x) && (3..17).contains(&y) && !(4..18).contains(&x)
-                || ((4..18).contains(&x) && [3, 4, 15, 16].contains(&y));
-            let bars = (6..16).contains(&x) && [7, 8, 11, 12].contains(&y);
-            let base = (7..15).contains(&x) && y == 19;
-            rgba.extend_from_slice(&[
-                color[0],
-                color[1],
-                color[2],
-                if frame || bars || base { 255 } else { 0 },
-            ]);
-        }
-    }
-    Ok(Icon::from_rgba(rgba, 22, 22)?)
+    #[cfg(target_os = "macos")]
+    let bytes = include_bytes!("../packaging/ScreenTrace-tray-template.png").as_slice();
+    #[cfg(target_os = "windows")]
+    let bytes = WINDOWS_ICON;
+
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info()?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| anyhow!("托盘图标尺寸无效"))?;
+    let mut rgba = vec![0; size];
+    let frame = reader.next_frame(&mut rgba)?;
+    ensure!(
+        frame.color_type == png::ColorType::Rgba && frame.bit_depth == png::BitDepth::Eight,
+        "托盘图标需要使用 8 位 RGBA PNG"
+    );
+    rgba.truncate(frame.buffer_size());
+    Ok(Icon::from_rgba_with_scale(
+        rgba,
+        frame.width,
+        frame.height,
+        2.0,
+    )?)
 }
