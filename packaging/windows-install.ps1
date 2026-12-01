@@ -39,8 +39,17 @@ function Get-RunningScreenTrace($package) {
 $installOptions = @{ Path = $PackagePath; AllowUnsigned = $true }
 $installed = Get-InstalledScreenTrace
 $running = @()
-if ($installed -and $installed.Version -lt [version]$identity.Version) {
-    $running = @(Get-RunningScreenTrace $installed)
+$legacyWithoutUpdateListener = @([version]'0.1.1.0', [version]'0.1.3.0', [version]'0.1.3.1')
+if ($installed) {
+    $targetVersion = [version]$identity.Version
+    $needsLegacyShutdown = $installed.Version -in $legacyWithoutUpdateListener
+    # The first release resets the version used by development builds.
+    if ($targetVersion -eq [version]'0.0.1.0' -and ($needsLegacyShutdown -or $installed.Version -eq [version]'0.1.3.2')) {
+        $installOptions.ForceUpdateFromAnyVersion = $true
+    }
+    if ($installed.Version -lt $targetVersion -or $installOptions.ForceUpdateFromAnyVersion) {
+        $running = @(Get-RunningScreenTrace $installed)
+    }
 }
 
 try {
@@ -61,8 +70,7 @@ try {
             }
         }
         elseif (-not $process.HasExited) {
-            # Installed versions before 0.1.3.2 do not have the update shutdown event.
-            if ($installed.Version -ge [version]'0.1.3.2') {
+            if (-not $needsLegacyShutdown) {
                 throw 'ScreenTrace has not started its update listener yet. Try the update again shortly.'
             }
             $installOptions.ForceTargetApplicationShutdown = $true

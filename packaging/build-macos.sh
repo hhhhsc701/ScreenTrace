@@ -24,6 +24,10 @@ install -m 755 packaging/macos/install-hook.sh "$stage/scripts/postinstall"
 
 pkgbuild --analyze --root "$stage/payload" "$stage/components.plist"
 /usr/bin/plutil -replace 0.BundleIsRelocatable -bool NO "$stage/components.plist"
+if [[ $version == 0.0.1 ]]; then
+    /usr/bin/plutil -replace 0.BundleIsVersionChecked -bool NO "$stage/components.plist"
+    touch "$stage/scripts/version-reset"
+fi
 package_args=(--root "$stage/payload" --component-plist "$stage/components.plist"
     --scripts "$stage/scripts" --install-location /Applications
     --identifier io.screentrace.desktop.installer --version "$version")
