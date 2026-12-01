@@ -14,6 +14,8 @@ ScreenTrace 用 Rust 和 CPUI 在本机记录前台应用、窗口标题和识�
 
 Windows 使用系统的 `Windows.Media.Ocr`。在 Windows 设置的时间和语言 → 语言和区域中，打开简体中文或英语的语言选项，安装光学字符识别功能。两种语言都可用时，应用合并同一窗口中的中英文识别结果。
 
+安装新版 Windows MSIX 后，在 ScreenTrace 的设置 → 采集与应用排除中点 **授权无边框截图**，并在 Windows 弹窗中允许。之后定时截图可以关闭黄色边框。可以通过同一区域的按钮打开 Windows 截图边框设置，修改授权。
+
 ## 构建
 
 ### macOS 14+ Apple Silicon

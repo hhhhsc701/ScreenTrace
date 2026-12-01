@@ -10,6 +10,8 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use uuid::Uuid;
 
 use crate::activity::{Activity, ActivityKey, Dates, Device, clipped};
+#[cfg(target_os = "windows")]
+use crate::capture::BorderlessRequest;
 use crate::capture::CaptureState;
 use crate::reports::{Category, Report};
 use crate::store::PAGE_SIZE;
@@ -102,6 +104,8 @@ struct Desktop {
     configuration: Configuration,
     exclusion: String,
     message: Option<(String, bool)>,
+    #[cfg(target_os = "windows")]
+    borderless_request: Option<BorderlessRequest>,
     fatal: Option<String>,
     dialog: Option<FileAction>,
     delete: Option<(Option<Dates>, Vec<Uuid>)>,
@@ -140,6 +144,8 @@ impl Desktop {
             },
             exclusion: String::new(),
             message: None,
+            #[cfg(target_os = "windows")]
+            borderless_request: None,
             fatal: None,
             dialog: None,
             delete: None,
@@ -225,6 +231,18 @@ impl Desktop {
         }
         if refresh {
             self.refresh();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(result) = self
+            .borderless_request
+            .as_ref()
+            .and_then(BorderlessRequest::result)
+        {
+            self.borderless_request = None;
+            self.message = Some(match result {
+                Ok(()) => ("Windows 已授权无边框截图".to_owned(), false),
+                Err(error) => (format!("{error:#}"), true),
+            });
         }
         if let Some(tray) = &self.tray {
             let recording = self
@@ -795,6 +813,35 @@ impl Desktop {
         });
         #[cfg(target_os = "windows")]
         {
+            ui.text("Windows 授权后，ScreenTrace 截图时可隐藏系统黄色边框。")
+                .muted()
+                .w_fill();
+            ui.row().items_center().gap(8).children(|ui| {
+                let pending = self.borderless_request.is_some();
+                let label = if pending {
+                    "等待 Windows 授权"
+                } else {
+                    "授权无边框截图"
+                };
+                if ui.button(label).outline().disabled(pending).clicked() {
+                    let wake = self.wake.clone();
+                    match BorderlessRequest::start(move || {
+                        if let Some(handle) = &*wake.lock().unwrap() {
+                            handle.wake();
+                        }
+                    }) {
+                        Ok(request) => self.borderless_request = Some(request),
+                        Err(error) => self.message = Some((format!("{error:#}"), true)),
+                    }
+                }
+                if ui.button("打开 Windows 截图边框设置").ghost().clicked()
+                    && let Err(error) = std::process::Command::new("explorer.exe")
+                        .arg("ms-settings:privacy-graphicscapturewithoutborder")
+                        .spawn()
+                {
+                    self.message = Some((format!("无法打开 Windows 截图边框设置：{error}"), true));
+                }
+            });
             ui.text("Windows OCR 使用系统已安装的光学字符识别语言功能。可在语言选项中添加简体中文和英语的 OCR 功能。").muted().w_fill();
             if ui.button("打开 Windows 语言设置").outline().clicked()
                 && let Err(error) = std::process::Command::new("explorer.exe")

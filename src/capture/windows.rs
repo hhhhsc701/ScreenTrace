@@ -36,7 +36,10 @@ use super::ocr_layout::fit_dimensions;
 use super::{CaptureState, Foreground, Permit, Recognition};
 use crate::activity::{IDLE_LIMIT_SECONDS, TextStatus};
 
+mod borderless;
 mod ocr;
+
+pub use borderless::BorderlessRequest;
 
 pub fn in_pool<T>(work: impl FnOnce() -> T) -> T {
     work()
@@ -201,7 +204,7 @@ struct Pixels {
 fn capture(window: Window, allowed: &Permit, maximum: usize) -> Result<Pixels> {
     ensure!(GraphicsCaptureSession::IsSupported()?, "图形采集不可用");
     let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    // Capture is limited to the selected top-level window, with the system border enabled.
+    // Capture is limited to the selected top-level window.
     let item: GraphicsCaptureItem = unsafe {
         let mut affinity = 0;
         if GetWindowDisplayAffinity(window.hwnd, &mut affinity).is_ok() && affinity != 0 {
@@ -247,6 +250,10 @@ fn capture(window: Window, allowed: &Permit, maximum: usize) -> Result<Pixels> {
     let session = pool.CreateCaptureSession(&item)?;
     let active = Session { pool, session };
     active.session.SetIsCursorCaptureEnabled(false)?;
+    if borderless::is_allowed() {
+        // If the API is unavailable, the session can still capture with the default border.
+        let _ = active.session.SetIsBorderRequired(false);
+    }
     ensure!(
         allowed() && inactive().is_none() && active_window() == Some(window),
         "前台窗口已切换"

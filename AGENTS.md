@@ -13,6 +13,7 @@
 
 - macOS 支持 14 及以上的 Apple Silicon。通过 `objc2` 系列绑定和 `block2` 调用 AppKit、Core Graphics、ScreenCaptureKit 和 Vision。保留系统屏幕录制授权入口，用 Vision 识别简体中文和英文。
 - Windows 支持 Windows 11 x64。通过 `windows` 和 `windows-future` 调用 Windows Graphics Capture、Direct3D 11 和 `Windows.Media.Ocr`。复用采集线程内的系统识别器，使用 Windows 已安装的简体中文和英语 OCR 语言功能。双语结果按画面位置归并，输入尺寸遵守 `OcrEngine::MaxImageDimension`。
+- Windows 无边框截图使用 MSIX 的 `graphicsCaptureWithoutBorder` 能力。由用户在设置中发起 Windows 授权，采集线程查询当前权限，通过后在启动截图会话前关闭边框。授权不可用时继续使用系统边框。 [微软无边框截图说明](https://learn.microsoft.com/windows/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired)
 - Windows 桌面版通过 MSIX 获得 `Windows.Media.Ocr` 所需的包身份。保留 `packaging/msix/AppxManifest.xml` 中对 `%LOCALAPPDATA%\ScreenTrace\ScreenTrace\data` 的虚拟化排除，以沿用旧版的活动库和配置。Windows `0.1.0` 使用过 NSIS 和 Tesseract，`0.1.1` 起以 MSIX 和系统 OCR 为准。 [微软 WinRT 桌面 API 说明](https://learn.microsoft.com/windows/apps/desktop/modernize/desktop-to-uwp-supported-api#apis-that-require-package-identity)
 
 ## 采集、存档与总结

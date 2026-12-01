@@ -227,3 +227,5 @@ fn sample(device_id: Uuid, policy: &Policy, allowed: Permit) -> (CaptureState, O
 
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
+#[cfg(target_os = "windows")]
+pub use windows::BorderlessRequest;
