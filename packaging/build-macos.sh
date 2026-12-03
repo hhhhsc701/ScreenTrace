@@ -35,6 +35,8 @@ if [[ -n ${MACOS_INSTALLER_SIGNING_IDENTITY:-} ]]; then
     package_args+=(--sign "$MACOS_INSTALLER_SIGNING_IDENTITY")
 fi
 pkgbuild "${package_args[@]}" "$stage/image/ScreenTrace.pkg"
+pkgutil --expand-full "$stage/image/ScreenTrace.pkg" "$stage/verify"
+codesign --verify --deep --strict "$stage/verify/Payload/ScreenTrace.app"
 
 hdiutil create -ov -format UDZO -fs HFS+ -volname ScreenTrace \
     -srcfolder "$stage/image" "dist/ScreenTrace_${version}_aarch64.dmg"

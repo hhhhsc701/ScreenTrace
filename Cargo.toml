@@ -75,6 +75,7 @@ main = true
 
 [package.metadata.packager.macos]
 minimum-system-version = "14.0"
+signing-identity = "-"
 
 [profile.release]
 strip = "debuginfo"

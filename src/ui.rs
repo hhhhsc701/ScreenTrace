@@ -853,22 +853,20 @@ impl Desktop {
         });
         #[cfg(target_os = "macos")]
         ui.row().items_center().gap(8).children(|ui| {
-            if !crate::capture::has_permission() {
-                if ui.button("请求屏幕录制权限").outline().clicked() {
-                    let granted = crate::capture::request_permission();
-                    self.message = Some((
-                        if granted {
-                            "屏幕录制权限已授权"
-                        } else {
-                            "请在系统设置中允许 ScreenTrace 录制屏幕，再从菜单栏退出并重新打开应用"
-                        }
-                        .to_owned(),
-                        false,
-                    ));
-                }
-                if ui.button("打开系统设置").ghost().clicked() {
-                    self.open_screen_recording_settings();
-                }
+            if ui.button("请求屏幕录制权限").outline().clicked() {
+                let granted = crate::capture::request_permission();
+                self.message = Some((
+                    if granted {
+                        "macOS 已允许录屏。切到要记录的窗口后查看新记录"
+                    } else {
+                        "请在系统设置中为应用程序文件夹里的 ScreenTrace 授权，然后退出并重新打开应用"
+                    }
+                    .to_owned(),
+                    false,
+                ));
+            }
+            if ui.button("打开系统设置").ghost().clicked() {
+                self.open_screen_recording_settings();
             }
         });
         #[cfg(target_os = "windows")]
