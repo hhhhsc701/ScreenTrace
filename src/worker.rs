@@ -19,7 +19,7 @@ use crate::activity::{
     Activity, ActivityKey, AutoSchedule, Dates, Device, Provider, Settings, local_time, utc_now,
 };
 use crate::capture::{self, CaptureEvent, CaptureState};
-use crate::reports::{self, Archive, Cloud, Evidence, Report, ReportRequest};
+use crate::reports::{self, Archive, Cloud, Evidence, Report, ReportEntryChange, ReportRequest};
 use crate::store::Store;
 
 pub struct Configuration {
@@ -80,6 +80,11 @@ pub enum Command {
         report: Uuid,
         path: PathBuf,
     },
+    ChangeReportEntry {
+        report: Report,
+        index: usize,
+        change: ReportEntryChange,
+    },
     Delete {
         dates: Option<Dates>,
         devices: Vec<Uuid>,
@@ -101,6 +106,7 @@ pub enum Update {
         reports: Vec<Report>,
         select: Option<Uuid>,
     },
+    ReportEntryChanged(Result<(), String>),
     ReportJob {
         running: bool,
         retry: bool,
@@ -343,6 +349,26 @@ impl<'a> Worker<'a> {
                 temp.persist(path).context("无法保存 Markdown 文件")?;
                 self.updates
                     .send(Update::Notice("已导出 Markdown".to_owned()));
+            }
+            Command::ChangeReportEntry {
+                report,
+                index,
+                change,
+            } => {
+                let notice = match &change {
+                    ReportEntryChange::Edit { .. } => "已保存总结条目",
+                    ReportEntryChange::Delete => "已删除总结条目",
+                };
+                let result = self
+                    .store
+                    .change_report_entry(&report, index, change)
+                    .and_then(|()| self.publish_reports(None));
+                if result.is_ok() {
+                    self.updates.send(Update::Notice(notice.to_owned()));
+                }
+                self.updates.send(Update::ReportEntryChanged(
+                    result.map_err(|error| format!("{error:#}")),
+                ));
             }
             Command::Delete { dates, devices } => {
                 ensure!(!devices.is_empty(), "请选择要清理的设备");

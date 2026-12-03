@@ -98,12 +98,17 @@ impl Category {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Fact {
     pub category: Category,
     pub project: String,
     pub text: String,
     pub sources: Vec<ActivityKey>,
+}
+
+pub enum ReportEntryChange {
+    Edit { project: String, text: String },
+    Delete,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -124,6 +129,8 @@ pub struct Report {
     pub sources: Vec<ActivityKey>,
 }
 
+pub const EMPTY_REPORT: &str = "这份总结没有条目。";
+
 impl Report {
     pub fn title(&self) -> String {
         if self.dates.first == self.dates.last {
@@ -137,7 +144,7 @@ impl Report {
         use std::fmt::Write;
         let mut out = format!("# {}\n", self.title());
         if self.facts.is_empty() {
-            out.push_str("\n记录中没有足够的信息生成工作条目。\n");
+            let _ = writeln!(out, "\n{EMPTY_REPORT}");
         }
         for category in Category::ALL {
             let mut facts = self
@@ -152,7 +159,11 @@ impl Report {
                         out,
                         "- **{}** · {}",
                         markdown_text(&fact.project),
-                        markdown_text(&fact.text)
+                        fact.text
+                            .lines()
+                            .map(markdown_text)
+                            .collect::<Vec<_>>()
+                            .join("<br>")
                     );
                 }
             }
