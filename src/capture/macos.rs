@@ -355,13 +355,17 @@ mod tests {
             // A valid error domain and no user info are sufficient for these test errors.
             unsafe { NSError::errorWithDomain_code_userInfo(domain, code.0, None) }
         };
-        let denied = make_error(domain, SCStreamErrorCode::UserDeclined);
+        let separate_domain = NSString::from_str(&domain.to_string());
+        let denied = make_error(&separate_domain, SCStreamErrorCode::UserDeclined);
         let no_window = make_error(domain, SCStreamErrorCode::NoWindowList);
         let unrelated = make_error(
             &NSString::from_str("io.screentrace.test"),
             SCStreamErrorCode::UserDeclined,
         );
 
+        let denied_domain = denied.domain();
+        assert_eq!(&*denied_domain, domain);
+        assert!(!std::ptr::eq(&*denied_domain, domain));
         assert_eq!(
             capture_failure(Some(&denied)),
             TextStatus::PermissionRequired
