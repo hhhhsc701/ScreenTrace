@@ -12,7 +12,7 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGEventSource, CGEventSourceStateID, CGEventType, CGImage, CGPreflightScreenCaptureAccess,
+    CGEventSource, CGEventSourceStateID, CGEventType, CGImage,
     CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess,
     CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha,
     kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerPID,
@@ -21,6 +21,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
+    SCStreamErrorCode, SCStreamErrorDomain,
 };
 use objc2_vision::{
     VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
@@ -31,10 +32,6 @@ use crate::activity::{IDLE_LIMIT_SECONDS, TextStatus};
 
 pub fn in_pool<T>(work: impl FnOnce() -> T) -> T {
     autoreleasepool(|_| work())
-}
-
-pub fn has_permission() -> bool {
-    CGPreflightScreenCaptureAccess()
 }
 
 pub fn request_permission() -> bool {
@@ -172,36 +169,38 @@ struct Image(CFRetained<CGImage>);
 unsafe impl Send for Image {}
 
 struct Frame {
-    image: Option<Image>,
+    image: Result<Image, TextStatus>,
     title: Option<String>,
 }
 
-pub fn recognize(foreground: &Foreground<Window>, allowed: &Permit) -> Recognition {
-    if !has_permission() {
-        return Recognition::status(TextStatus::PermissionRequired);
+fn capture_failure(error: Option<&NSError>) -> TextStatus {
+    if error.is_some_and(|error| {
+        error.code() == SCStreamErrorCode::UserDeclined.0
+            // ScreenCaptureKit exports this constant for the lifetime of the process.
+            && &*error.domain() == unsafe { SCStreamErrorDomain }
+    }) {
+        TextStatus::PermissionRequired
+    } else {
+        TextStatus::WindowUnavailable
     }
+}
+
+pub fn recognize(foreground: &Foreground<Window>, allowed: &Permit) -> Recognition {
     let Some(window) = foreground.handle.filter(|window| window.readable) else {
         return Recognition::status(TextStatus::WindowUnavailable);
     };
     if !allowed() || inactive().is_some() {
         return Recognition::status(TextStatus::WindowUnavailable);
     }
-    let frame = screenshot(window, allowed.clone());
-    let Some(Frame {
-        image: Some(image),
-        title,
-    }) = frame
-    else {
-        let status = if has_permission() {
-            TextStatus::WindowUnavailable
-        } else {
-            TextStatus::PermissionRequired
-        };
-        return Recognition {
-            title: frame.and_then(|frame| frame.title),
-            text: None,
-            state: CaptureState::Active(status),
-        };
+    let Frame { image, title } = screenshot(window, allowed.clone());
+    let image = match image {
+        Ok(image) => image,
+        Err(status) => {
+            return Recognition {
+                title,
+                ..Recognition::status(status)
+            };
+        }
     };
     if !allowed() || inactive().is_some() || !still_front(window) {
         return Recognition::status(TextStatus::WindowUnavailable);
@@ -223,70 +222,87 @@ fn still_front(window: Window) -> bool {
         && front_window(window.pid).is_some_and(|(front, _)| front == window)
 }
 
-fn screenshot(window: Window, allowed: Permit) -> Option<Frame> {
+fn screenshot(window: Window, allowed: Permit) -> Frame {
     let (sender, receive) = mpsc::sync_channel(1);
-    let content = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
-        autoreleasepool(|_| {
-            // ScreenCaptureKit owns the content for the duration of this block.
-            let Some(content) = (unsafe { content.as_ref() }) else {
-                return;
-            };
-            let Some(selected) = (unsafe { content.windows() }).iter().find(|entry| unsafe {
-                entry.windowID() == window.id
-                    && entry
-                        .owningApplication()
-                        .is_none_or(|app| app.processID() == window.pid)
-            }) else {
-                return;
-            };
-            if !allowed() || inactive().is_some() || !still_front(window) {
-                return;
-            }
-            // The selected window was matched to the CGWindowID and foreground PID above.
-            let (filter, config, title) = unsafe {
-                let filter = SCContentFilter::initWithDesktopIndependentWindow(
-                    SCContentFilter::alloc(),
-                    &selected,
-                );
-                let config = SCStreamConfiguration::new();
-                let frame = selected.frame();
-                let scale = (2200.0 / frame.size.width.max(frame.size.height).max(1.0)).min(2.0);
-                config.setWidth((frame.size.width * scale).max(1.0) as usize);
-                config.setHeight((frame.size.height * scale).max(1.0) as usize);
-                config.setShowsCursor(false);
-                (
-                    filter,
-                    config,
-                    selected.title().map(|title| title.to_string()),
-                )
-            };
-            let sender = sender.clone();
-            let captured = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
-                let image = NonNull::new(image).map(|image| {
-                    // The image pointer is valid for this callback, and retain covers the transfer.
-                    Image(unsafe { CFRetained::retain(image) })
+    // ScreenCaptureKit checks consent when listing windows and capturing them.
+    let content = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            autoreleasepool(|_| {
+                // ScreenCaptureKit owns the content and error for the duration of this block.
+                let Some(content) = (unsafe { content.as_ref() }) else {
+                    let _ = sender.try_send(Frame {
+                        image: Err(capture_failure(unsafe { error.as_ref() })),
+                        title: None,
+                    });
+                    return;
+                };
+                let Some(selected) = (unsafe { content.windows() }).iter().find(|entry| unsafe {
+                    entry.windowID() == window.id
+                        && entry
+                            .owningApplication()
+                            .is_none_or(|app| app.processID() == window.pid)
+                }) else {
+                    return;
+                };
+                if !allowed() || inactive().is_some() || !still_front(window) {
+                    return;
+                }
+                // The selected window was matched to the CGWindowID and foreground PID above.
+                let (filter, config, title) = unsafe {
+                    let filter = SCContentFilter::initWithDesktopIndependentWindow(
+                        SCContentFilter::alloc(),
+                        &selected,
+                    );
+                    let config = SCStreamConfiguration::new();
+                    let frame = selected.frame();
+                    let scale =
+                        (2200.0 / frame.size.width.max(frame.size.height).max(1.0)).min(2.0);
+                    config.setWidth((frame.size.width * scale).max(1.0) as usize);
+                    config.setHeight((frame.size.height * scale).max(1.0) as usize);
+                    config.setShowsCursor(false);
+                    (
+                        filter,
+                        config,
+                        selected.title().map(|title| title.to_string()),
+                    )
+                };
+                let sender = sender.clone();
+                let captured = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+                    autoreleasepool(|_| {
+                        let image = NonNull::new(image)
+                            .map(|image| {
+                                // Retain the callback's image before transferring it to the OCR thread.
+                                Image(unsafe { CFRetained::retain(image) })
+                            })
+                            .ok_or_else(|| capture_failure(unsafe { error.as_ref() }));
+                        let _ = sender.try_send(Frame {
+                            image,
+                            title: title.clone(),
+                        });
+                    });
                 });
-                let _ = sender.try_send(Frame {
-                    image,
-                    title: title.clone(),
-                });
+                // macOS 14 or newer is the deployment target. The API copies the blocks it retains.
+                unsafe {
+                    SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                        &filter,
+                        &config,
+                        Some(&captured),
+                    )
+                };
             });
-            // macOS 14 or newer is the deployment target. The API copies the blocks it retains.
-            unsafe {
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-                    &filter,
-                    &config,
-                    Some(&captured),
-                )
-            };
-        });
-    });
+        },
+    );
     // The system copies this callback for asynchronous execution.
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &content)
     };
     drop(content);
-    receive.recv_timeout(Duration::from_secs(5)).ok()
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or(Frame {
+            image: Err(TextStatus::WindowUnavailable),
+            title: None,
+        })
 }
 
 fn text(image: &CGImage) -> Option<String> {
@@ -331,6 +347,35 @@ mod tests {
     use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::CGRectCreateDictionaryRepresentation;
     use objc2_foundation::NSData;
+
+    #[test]
+    fn only_screen_capture_denial_reports_missing_permission() {
+        let domain = unsafe { SCStreamErrorDomain };
+        let make_error = |domain: &NSString, code: SCStreamErrorCode| {
+            // A valid error domain and no user info are sufficient for these test errors.
+            unsafe { NSError::errorWithDomain_code_userInfo(domain, code.0, None) }
+        };
+        let denied = make_error(domain, SCStreamErrorCode::UserDeclined);
+        let no_window = make_error(domain, SCStreamErrorCode::NoWindowList);
+        let unrelated = make_error(
+            &NSString::from_str("io.screentrace.test"),
+            SCStreamErrorCode::UserDeclined,
+        );
+
+        assert_eq!(
+            capture_failure(Some(&denied)),
+            TextStatus::PermissionRequired
+        );
+        assert_eq!(
+            capture_failure(Some(&no_window)),
+            TextStatus::WindowUnavailable
+        );
+        assert_eq!(
+            capture_failure(Some(&unrelated)),
+            TextStatus::WindowUnavailable
+        );
+        assert_eq!(capture_failure(None), TextStatus::WindowUnavailable);
+    }
 
     fn window_info(
         id: i32,

@@ -15,6 +15,13 @@ jobs:
       - run: cargo +stable test --locked
       - run: cargo +stable install cargo-packager --version 0.11.8 --locked
       - run: cargo +stable packager --release --formats dmg --out-dir dist
+      - name: Verify the app signature inside the DMG
+        shell: bash
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dist/*.dmg
+          trap 'hdiutil detach "$mount_dir" && rmdir "$mount_dir"' EXIT
+          codesign --verify --deep --strict "$mount_dir/ScreenTrace.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ScreenTrace-macOS-arm64

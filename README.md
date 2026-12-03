@@ -12,7 +12,7 @@ ScreenTrace 用 Rust 和 CPUI 在本机记录前台应用、窗口标题和识�
 
 在设置 → 采集与应用排除中，填写以秒为单位的采集间隔并点击 **保存采集间隔**。默认 30 秒，保存后按新间隔安排下一次采集。
 
-macOS 如果在更新后提示打开屏幕录制设置，请允许应用程序目录里的 ScreenTrace，再从菜单栏退出并重新打开。授权后，新采集的活动可以显示识别文字。
+macOS 更新后，如已开启授权但仍提示打开屏幕录制设置，先从菜单栏退出 ScreenTrace。在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中移除旧的 ScreenTrace 条目，用 `+` 重新添加应用程序目录里的新版并打开开关。重新打开 ScreenTrace，切到要记录的窗口，等一个采集间隔后查看新记录。
 
 关闭主窗口后记录会继续。菜单栏或系统托盘可以打开主窗口、暂停记录或退出。设置页可登记排除应用，活动页可按日期或设备删除记录。API 密钥由 macOS 钥匙串或 Windows 凭据管理器保存。
 
@@ -50,7 +50,7 @@ cargo packager --release --formats dmg --out-dir dist
 
 脚本运行测试，并将 Windows 安装程序 `-setup.exe` 放入 `dist`。构建时用 MakeAppx 临时生成 MSIX，由 NSIS 嵌入 EXE 后清理。内嵌的 MSIX 为 Windows.Media.Ocr 和无边框截图授权提供包身份。
 
-在 Windows 11 x64 上用管理员账户双击 `screentrace_0.1.3_x64-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace (MSIX)**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
+在 Windows 11 x64 上用管理员账户双击构建生成的 `-setup.exe`，确认系统的管理员提示。升级前先从托盘退出旧版，完成后从开始菜单打开 **ScreenTrace (MSIX)**。应用继续使用原来的本机数据目录。卸载入口在 Windows 设置 → 应用 → 安装的应用。
 
 正式分发时，将清单的 `Publisher` 改为受信任签名证书的主题，在嵌入前用该证书给 MSIX 签名。 [微软安装说明](https://learn.microsoft.com/windows/msix/package/unsigned-package)
 
