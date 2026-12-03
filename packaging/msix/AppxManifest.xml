@@ -7,9 +7,9 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
   IgnorableNamespaces="uap uap6 uap11 rescap virtualization">
-  <Identity Name="ScreenTrace.Desktop" Publisher="CN=ScreenTrace, OID.2.25.311729368913984317654407730594956997722=1" Version="0.1.4.0" ProcessorArchitecture="x64" />
+  <Identity Name="ScreenTrace.Desktop" Publisher="CN=ScreenTrace, OID.2.25.311729368913984317654407730594956997722=1" Version="0.0.1.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>ScreenTrace (MSIX)</DisplayName>
+    <DisplayName>ScreenTrace</DisplayName>
     <PublisherDisplayName>ScreenTrace</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <virtualization:FileSystemWriteVirtualization>
@@ -27,7 +27,7 @@
   </Resources>
   <Applications>
     <Application Id="ScreenTrace" Executable="screentrace.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="ScreenTrace (MSIX)" Description="Local desktop activity and work reports" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <uap:VisualElements DisplayName="ScreenTrace" Description="Local desktop activity and work reports" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
   </Applications>
   <Capabilities>

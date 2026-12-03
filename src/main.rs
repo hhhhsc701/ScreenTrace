@@ -8,6 +8,8 @@ mod capture;
 mod reports;
 mod store;
 mod ui;
+#[cfg(target_os = "windows")]
+mod update_shutdown;
 mod worker;
 
 fn main() {

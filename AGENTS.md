@@ -34,7 +34,7 @@
   cargo clippy --locked --all-targets -- -D warnings
   ```
 
-- macOS 使用 Xcode Command Line Tools 和 CI 中配置的 `cargo-packager 0.11.8`，以 `MACOSX_DEPLOYMENT_TARGET=14.0` 构建 DMG，产物放入 `dist`。本地测试版对整个 `.app` 使用 ad hoc 签名。用 `hdiutil verify` 核对磁盘镜像，并对挂载后的 `.app` 运行 `codesign --verify --deep --strict`。可用 `plutil` 核对应用元数据。本地安装在 `.tooling/rust` 下的 Rust 工具链可按 `README.md` 加载。
+- macOS 使用 Xcode Command Line Tools 和 CI 中配置的 `cargo-packager 0.11.8`。运行 `bash ./packaging/build-macos.sh`，以 `MACOSX_DEPLOYMENT_TARGET=14.0` 构建 DMG，产物放入 `dist`。本地测试版对整个 `.app` 使用 ad hoc 签名。脚本解包 PKG 并运行 `codesign --verify --deep --strict` 校验包内应用。可用 `hdiutil verify` 核对磁盘镜像，用 `plutil` 核对应用元数据。本地安装在 `.tooling/rust` 下的 Rust 工具链可按 `README.md` 加载。
 - Windows 原生构建使用 `x86_64-pc-windows-msvc`、Visual Studio C++ Build Tools、Windows SDK、PowerShell 7 和 NSIS 3.13。运行 `./packaging/build-windows.ps1`，脚本测试、编译并通过 `MakeAppx.exe` 在临时目录生成 MSIX，嵌入 NSIS 安装程序后清理。`dist` 和 CI 只交付 `-setup.exe`。安装程序用系统自带的 Windows PowerShell 注册内嵌的 MSIX。Windows 发布版本同时核对 Cargo 和 MSIX 清单。
 - 在 Mac 上验证 Windows 目标时可用 `cargo xwin build`、`cargo xwin clippy`、Clang 和 LLD。可以用 Microsoft MSIX SDK 的 `makemsix pack` 打包测试版，再用 `makemsix unpack -ss` 验证。MSIX 也可用 `unzip -t` 和 Python `zipfile` 检查 x64 可执行文件、包清单和 `AppxBlockMap.xml`。安装、包身份、系统语言功能、实际采集及升级后读取旧库需要 Windows 11 实机验收。跨平台打包入口见 `.github/workflows/build.yml`。
 - OCR 回归测试优先使用 CPUI `Offscreen` 生成的合成图，HTTP 测试使用本地模拟接口。macOS OCR 性能可用 Swift 调用 Vision，配合 `/usr/bin/time -l` 测量合成图。报告数据时注明平台、图片尺寸和测试范围。检查窗口驻留与重新打开时可用原生事件循环测试或 Codex 的 `cua_repl`。交付时如实写明已执行的测试和待验收项。

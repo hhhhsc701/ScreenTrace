@@ -26,10 +26,10 @@ VIAddVersionKey "ProductVersion" "${PACKAGE_VERSION}"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-LangString SetupWelcome ${LANG_ENGLISH} "Install or update ScreenTrace. Before continuing, exit any running ScreenTrace instance from the system tray."
-LangString SetupWelcome ${LANG_SIMPCHINESE} "安装或更新 ScreenTrace。继续前请先从系统托盘退出正在运行的 ScreenTrace。"
-LangString SetupFinish ${LANG_ENGLISH} "ScreenTrace is installed. Open ScreenTrace (MSIX) from the Start menu."
-LangString SetupFinish ${LANG_SIMPCHINESE} "ScreenTrace 安装完成。请从开始菜单打开 ScreenTrace (MSIX)。"
+LangString SetupWelcome ${LANG_ENGLISH} "Install or update ScreenTrace. If ScreenTrace is running, setup will close it for the update and reopen it afterward."
+LangString SetupWelcome ${LANG_SIMPCHINESE} "安装或更新 ScreenTrace。如果 ScreenTrace 正在运行，安装程序会在更新前将其关闭，更新后重新打开。"
+LangString SetupFinish ${LANG_ENGLISH} "ScreenTrace is installed. Open ScreenTrace from the Start menu."
+LangString SetupFinish ${LANG_SIMPCHINESE} "ScreenTrace 安装完成。请从开始菜单打开 ScreenTrace。"
 LangString WindowsRequired ${LANG_ENGLISH} "ScreenTrace requires Windows 11 x64."
 LangString WindowsRequired ${LANG_SIMPCHINESE} "ScreenTrace 需要 Windows 11 x64。"
 LangString SetupFailed ${LANG_ENGLISH} "Windows could not install ScreenTrace. See the setup details for the error."
@@ -51,18 +51,16 @@ Section
   SetOutPath "$PLUGINSDIR"
   ClearErrors
   File /oname=ScreenTrace.msix "${MSIX_PATH}"
+  File "windows-install.ps1"
   IfErrors installation_failed
 
-  ; Pass the path as data so characters in the user profile cannot alter the command.
-  System::Call 'kernel32::SetEnvironmentVariableW(w "SCREENTRACE_SETUP_MSIX", w "$PLUGINSDIR\ScreenTrace.msix") i.r0'
-  StrCmp $0 0 installation_failed
-
   ; The NSIS launcher is 32-bit, so Sysnative launches the inbox 64-bit PowerShell.
-  nsExec::ExecToLog `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Import-Module (Join-Path $$PSHOME 'Modules\Appx\Appx.psd1') -ErrorAction Stop; Appx\Add-AppxPackage -Path $$env:SCREENTRACE_SETUP_MSIX -AllowUnsigned -ErrorAction Stop"`
+  nsExec::ExecToLog `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows-install.ps1" -PackagePath "$PLUGINSDIR\ScreenTrace.msix"`
   Pop $0
+  Delete "$PLUGINSDIR\windows-install.ps1"
   Delete "$PLUGINSDIR\ScreenTrace.msix"
   StrCmp $0 0 installation_done
-  DetailPrint "Add-AppxPackage exited with $0."
+  DetailPrint "ScreenTrace installation script exited with $0."
 
   installation_failed:
   IfSilent stop_installation

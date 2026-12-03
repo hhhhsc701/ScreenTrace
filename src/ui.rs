@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 
 use anyhow::{Result, anyhow, ensure};
 use chrono::{Datelike, NaiveDate, Utc};
@@ -29,9 +30,12 @@ cpui::actions! {
 }
 
 pub fn run() -> Result<()> {
-    let (actions, updates, wake) = worker::start()?;
-    cpui::run(window_options(), Desktop::new(actions, updates, wake))
-        .map_err(|error| anyhow!("{error}"))
+    let (actions, updates, wake, worker) = worker::start()?;
+    cpui::run(
+        window_options(),
+        Desktop::new(actions, updates, wake, worker),
+    )
+    .map_err(|error| anyhow!("{error}"))
 }
 
 fn window_options() -> Options {
@@ -83,6 +87,9 @@ struct Desktop {
     actions: Actions,
     updates: mpsc::Receiver<Update>,
     wake: WakeSlot,
+    worker: Option<JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    update_shutdown: Option<crate::update_shutdown::Listener>,
     tray: Option<Tray>,
     snapshot: Option<Snapshot>,
     tab: Tab,
@@ -113,11 +120,19 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(actions: Actions, updates: mpsc::Receiver<Update>, wake: WakeSlot) -> Self {
+    fn new(
+        actions: Actions,
+        updates: mpsc::Receiver<Update>,
+        wake: WakeSlot,
+        worker: JoinHandle<()>,
+    ) -> Self {
         Self {
             actions,
             updates,
             wake,
+            worker: Some(worker),
+            #[cfg(target_os = "windows")]
+            update_shutdown: None,
             tray: None,
             snapshot: None,
             tab: Tab::Timeline,
@@ -151,6 +166,13 @@ impl Desktop {
             fatal: None,
             dialog: None,
             delete: None,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.actions.send(Command::Shutdown);
+            let _ = worker.join();
         }
     }
 
@@ -955,6 +977,11 @@ impl Desktop {
 impl App for Desktop {
     fn started(&mut self, handle: AppHandle) {
         *self.wake.lock().unwrap() = Some(handle.clone());
+        #[cfg(target_os = "windows")]
+        match crate::update_shutdown::Listener::start(handle.clone()) {
+            Ok(listener) => self.update_shutdown = Some(listener),
+            Err(error) => eprintln!("无法监听安装程序的退出请求：{error:#}"),
+        }
         match Tray::new(self.actions.clone(), handle) {
             Ok(tray) => self.tray = Some(tray),
             Err(error) => self.message = Some((format!("无法打开系统托盘：{error}"), true)),
@@ -964,6 +991,10 @@ impl App for Desktop {
 
     fn woken(&mut self) {
         self.drain();
+    }
+
+    fn exiting(&mut self) {
+        self.shutdown();
     }
 
     fn keep_running_after_last_window(&self) -> bool {
@@ -1027,7 +1058,7 @@ impl App for Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
-        self.actions.send(Command::Shutdown);
+        self.shutdown();
     }
 }
 
@@ -1129,7 +1160,6 @@ impl Tray {
                 actions.send(Command::SetRecording(false));
             }
             if event.id() == &quit_id {
-                actions.send(Command::Shutdown);
                 handle.quit();
             }
         })));

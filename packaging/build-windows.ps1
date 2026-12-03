@@ -46,7 +46,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace MSIX packaging failed.' }
 
         $installer = Join-Path $PSScriptRoot 'windows-setup.nsi'
-        & $makeNsis "/DMSIX_PATH=$msix" "/DSETUP_OUTPUT=$setup" "/DPACKAGE_VERSION=$packageVersion" $installer
+        & $makeNsis /INPUTCHARSET UTF8 "/DMSIX_PATH=$msix" "/DSETUP_OUTPUT=$setup" "/DPACKAGE_VERSION=$packageVersion" $installer
         if ($LASTEXITCODE -ne 0) { throw 'ScreenTrace EXE packaging failed.' }
         Copy-Item -LiteralPath $setup -Destination $dist.FullName -Force
     }

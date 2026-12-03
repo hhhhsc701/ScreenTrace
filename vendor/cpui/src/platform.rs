@@ -170,8 +170,8 @@ pub(crate) fn shortcut_key(event: &winit::event::KeyEvent) -> Option<char> {
 /// The surface is destroyed on suspend: release and rebuild the window and renderer.
 pub(crate) const SURFACE_LOST_ON_SUSPEND: bool = cfg!(target_os = "android");
 
-/// The first frame can be drawn without waiting for a redraw request.
-pub(crate) const DRAW_ON_CREATE: bool = cfg!(target_os = "macos");
+/// Draw the first frame immediately. On Windows, redraw events require a visible window.
+pub(crate) const DRAW_ON_CREATE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Windows fill the screen and need safe area insets.
 pub(crate) const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));

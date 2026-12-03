@@ -3,6 +3,11 @@ name: Build desktop installers
 on:
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   macos:
@@ -14,19 +19,13 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked
       - run: cargo +stable install cargo-packager --version 0.11.8 --locked
-      - run: cargo +stable packager --release --formats dmg --out-dir dist
-      - name: Verify the app signature inside the DMG
-        shell: bash
-        run: |
-          mount_dir=$(mktemp -d)
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dist/*.dmg
-          trap 'hdiutil detach "$mount_dir" && rmdir "$mount_dir"' EXIT
-          codesign --verify --deep --strict "$mount_dir/ScreenTrace.app"
+      - run: bash ./packaging/build-macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ScreenTrace-macOS-arm64
           path: dist/*.dmg
           if-no-files-found: error
+          overwrite: true
 
   windows:
     runs-on: windows-2025
@@ -41,3 +40,55 @@ jobs:
           name: ScreenTrace-Windows-x64
           path: dist/*-setup.exe
           if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'release'
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-assets-${{ github.event.release.id }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenTrace-macOS-arm64
+          path: installers/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenTrace-Windows-x64
+          path: installers/windows
+      - name: Upload installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          shopt -s nullglob
+          macos=(installers/macos/*.dmg)
+          windows=(installers/windows/*-setup.exe)
+          if (( ${#macos[@]} != 1 || ${#windows[@]} != 1 )); then
+            echo '::error::Expected exactly one macOS DMG and one Windows setup EXE.'
+            exit 1
+          fi
+
+          release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable,assets)
+          if jq -e '.isImmutable' <<< "$release" > /dev/null; then
+            echo '::error::This release is immutable. GitHub does not allow adding assets after publication.'
+            exit 1
+          fi
+
+          for installer in "${macos[0]}" "${windows[0]}"; do
+            name=${installer##*/}
+            asset=$(jq -c --arg name "$name" 'first(.assets[] | select(.name == $name)) // null' <<< "$release")
+            if [[ "$asset" != null ]]; then
+              if jq -e '.state == "starter" and .size == 0' <<< "$asset" > /dev/null; then
+                gh release delete-asset "$RELEASE_TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes
+              else
+                printf 'Keeping existing asset %s\n' "$name"
+                continue
+              fi
+            fi
+            gh release upload "$RELEASE_TAG" "$installer" --repo "$GITHUB_REPOSITORY"
+          done
