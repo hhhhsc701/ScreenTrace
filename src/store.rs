@@ -302,7 +302,7 @@ impl Store {
         original: &Report,
         index: usize,
         change: ReportEntryChange,
-    ) -> Result<()> {
+    ) -> Result<Report> {
         let transaction = self.db.transaction()?;
         let id = original.id.to_string();
         let body: String = transaction
@@ -337,7 +337,7 @@ impl Store {
             params![encode(&report)?, id],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(report)
     }
 
     pub fn save_report(

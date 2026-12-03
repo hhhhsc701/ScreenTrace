@@ -129,7 +129,20 @@ pub struct Report {
     pub sources: Vec<ActivityKey>,
 }
 
+#[derive(Clone)]
+pub struct ReportRange {
+    pub dates: Dates,
+    pub devices: Vec<Uuid>,
+}
+
+impl ReportRange {
+    pub fn matches(&self, report: &Report) -> bool {
+        self.dates == report.dates && self.devices == report.devices
+    }
+}
+
 pub const EMPTY_REPORT: &str = "这份总结没有条目。";
+pub const REPORT_GENERATING: &str = "正在重新生成这份总结，暂时无法修改条目。";
 
 impl Report {
     pub fn title(&self) -> String {

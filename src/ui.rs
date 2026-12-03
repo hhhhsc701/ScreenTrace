@@ -14,7 +14,9 @@ use crate::activity::{Activity, ActivityKey, Dates, Device, clipped};
 #[cfg(target_os = "windows")]
 use crate::capture::BorderlessRequest;
 use crate::capture::CaptureState;
-use crate::reports::{Category, EMPTY_REPORT, Report, ReportEntryChange};
+use crate::reports::{
+    Category, EMPTY_REPORT, REPORT_GENERATING, Report, ReportEntryChange, ReportRange,
+};
 use crate::store::PAGE_SIZE;
 use crate::worker::{self, Actions, Command, Configuration, Preview, Snapshot, Update, WakeSlot};
 
@@ -119,7 +121,7 @@ struct Desktop {
     report_editor: Option<ReportEntryEditor>,
     delete_report_entry: Option<(Report, usize)>,
     saving_report_entry: bool,
-    generating: bool,
+    generating: Option<ReportRange>,
     retry: bool,
     configuration: Configuration,
     sample_interval_input: String,
@@ -165,7 +167,7 @@ impl Desktop {
             report_editor: None,
             delete_report_entry: None,
             saving_report_entry: false,
-            generating: false,
+            generating: None,
             retry: false,
             configuration: Configuration {
                 base_url: String::new(),
@@ -265,7 +267,16 @@ impl Desktop {
                 Update::ReportEntryChanged(result) => {
                     self.saving_report_entry = false;
                     match result {
-                        Ok(()) => self.report_editor = None,
+                        Ok(report) => {
+                            if let Some(current) = self
+                                .reports
+                                .iter_mut()
+                                .find(|current| current.id == report.id)
+                            {
+                                *current = report;
+                            }
+                            self.report_editor = None;
+                        }
                         Err(error) => {
                             if let Some(editor) = &mut self.report_editor {
                                 editor.error = Some(error);
@@ -583,14 +594,14 @@ impl Desktop {
             .justify_between()
             .children(|ui| {
                 ui.title("工作总结");
-                if self.generating {
+                if self.generating.is_some() {
                     ui.text("正在生成…").muted();
                 }
                 if self.retry
                     && ui
                         .button("重试上次生成")
                         .outline()
-                        .disabled(self.generating)
+                        .disabled(self.generating.is_some())
                         .clicked()
                 {
                     self.actions.send(Command::Retry);
@@ -603,7 +614,7 @@ impl Desktop {
             && ui
                 .button("预览发送内容")
                 .primary()
-                .disabled(devices.is_empty() || self.generating)
+                .disabled(devices.is_empty() || self.generating.is_some())
                 .clicked()
         {
             self.actions.send(Command::Prepare { dates, devices });
@@ -674,7 +685,7 @@ impl Desktop {
                 .primary()
                 .disabled(
                     selected == 0
-                        || self.generating
+                        || self.generating.is_some()
                         || preview.endpoint.is_empty()
                         || !snapshot.has_key,
                 )
@@ -755,6 +766,11 @@ impl Desktop {
     }
 
     fn report(&mut self, ui: &mut Ui<'_>, snapshot: &Snapshot, report: &Report) {
+        let regenerating = self
+            .generating
+            .as_ref()
+            .is_some_and(|range| range.matches(report));
+        let changes_disabled = self.saving_report_entry || regenerating;
         ui.heading(report.title());
         ui.text(format!(
             "记录截止至 {} · {}",
@@ -771,6 +787,9 @@ impl Desktop {
         ))
         .muted()
         .w_fill();
+        if regenerating {
+            ui.text(REPORT_GENERATING).muted().w_fill();
+        }
         ui.row().gap(6).children(|ui| {
             if ui
                 .button("复制 Markdown")
@@ -826,7 +845,7 @@ impl Desktop {
                                     .button("编辑")
                                     .small()
                                     .ghost()
-                                    .disabled(self.saving_report_entry)
+                                    .disabled(changes_disabled)
                                     .clicked()
                                 {
                                     self.report_editor = Some(ReportEntryEditor {
@@ -842,7 +861,7 @@ impl Desktop {
                                     .button("删除")
                                     .small()
                                     .ghost()
-                                    .disabled(self.saving_report_entry)
+                                    .disabled(changes_disabled)
                                     .clicked()
                                 {
                                     self.delete_report_entry = Some((report.clone(), index));
@@ -874,6 +893,10 @@ impl Desktop {
                 .reports
                 .iter()
                 .any(|report| report.id == editor.report.id && report.facts == editor.report.facts);
+            let regenerating = self
+                .generating
+                .as_ref()
+                .is_some_and(|range| range.matches(&editor.report));
             let saving = self.saving_report_entry;
             let save = ui
                 .dialog(EDIT_REPORT_ENTRY_DIALOG)
@@ -888,6 +911,8 @@ impl Desktop {
                         });
                         if !current && !saving {
                             ui.text("这份总结已更新，请重新打开条目。").muted().w_fill();
+                        } else if regenerating {
+                            ui.text(REPORT_GENERATING).muted().w_fill();
                         } else if let Some(error) = &editor.error {
                             ui.text(error).w_fill().selectable();
                         }
@@ -901,6 +926,7 @@ impl Desktop {
                             .disabled(
                                 saving
                                     || !current
+                                    || regenerating
                                     || editor.project.trim().is_empty()
                                     || editor.text.trim().is_empty(),
                             )
@@ -928,6 +954,15 @@ impl Desktop {
         }
 
         if let Some((report, index)) = &self.delete_report_entry {
+            if self
+                .generating
+                .as_ref()
+                .is_some_and(|range| range.matches(report))
+            {
+                ui.close_dialog(DELETE_REPORT_ENTRY_DIALOG);
+                self.delete_report_entry = None;
+                return;
+            }
             let description = clipped(&report.facts[*index].text, 120);
             if ui
                 .alert_dialog(DELETE_REPORT_ENTRY_DIALOG, "删除这条总结内容？")
