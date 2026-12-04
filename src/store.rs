@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use crate::activity::{Activity, ActivityKey, Dates, Device, Settings};
-use crate::reports::{Archive, Report};
+use crate::reports::{Archive, Report, ReportEntryChange};
 
 pub const PAGE_SIZE: usize = 250;
 const EXCHANGE_VERSION: u32 = 1;
@@ -297,6 +297,49 @@ impl Store {
             .collect()
     }
 
+    pub fn change_report_entry(
+        &mut self,
+        original: &Report,
+        index: usize,
+        change: ReportEntryChange,
+    ) -> Result<Report> {
+        let transaction = self.db.transaction()?;
+        let id = original.id.to_string();
+        let body: String = transaction
+            .query_row("SELECT body FROM reports WHERE id = ?1", [&id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .context("这份总结已被更新或删除")?;
+        let mut report: Report = decode(&body)?;
+        ensure!(
+            report.facts == original.facts,
+            "总结内容已更新，请重新选择条目"
+        );
+        let entry = report.facts.get_mut(index).context("找不到所选条目")?;
+        match change {
+            ReportEntryChange::Edit { project, text } => {
+                let project = project.trim();
+                let text = text.trim();
+                ensure!(
+                    !project.is_empty() && !text.is_empty(),
+                    "请填写项目名称和正文"
+                );
+                entry.project = project.to_owned();
+                entry.text = text.to_owned();
+            }
+            ReportEntryChange::Delete => {
+                report.facts.remove(index);
+            }
+        }
+        transaction.execute(
+            "UPDATE reports SET body = ?1 WHERE id = ?2",
+            params![encode(&report)?, id],
+        )?;
+        transaction.commit()?;
+        Ok(report)
+    }
+
     pub fn save_report(
         &mut self,
         report: &Report,
@@ -423,7 +466,7 @@ pub(crate) fn in_memory() -> Store {
 mod tests {
     use super::*;
     use crate::activity::TextStatus;
-    use crate::reports::Report;
+    use crate::reports::{Category, EMPTY_REPORT, Fact};
 
     fn activity(device: &Device, time: &str) -> Activity {
         Activity {
@@ -524,6 +567,102 @@ mod tests {
             1
         );
         assert!(store.archive("archive").unwrap().is_none());
+        assert!(store.reports().unwrap().is_empty());
+    }
+
+    #[test]
+    fn report_entry_changes_persist_and_reject_stale_selections() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("activity.sqlite3");
+        let mut store = Store::open(&path).unwrap();
+        let record = activity(&store.device, "2026-11-30T16:00:00Z");
+        store.record(&record).unwrap();
+        let date = record
+            .time_utc
+            .with_timezone(&store.settings.timezone)
+            .date_naive();
+        let first = Fact {
+            category: Category::Task,
+            project: "项目".to_owned(),
+            text: "起草计划".to_owned(),
+            sources: vec![record.key],
+        };
+        let second = Fact {
+            category: Category::Progress,
+            text: "整理计划".to_owned(),
+            ..first.clone()
+        };
+        let report = Report {
+            id: Uuid::new_v4(),
+            dates: Dates::day(date),
+            devices: vec![store.device.id],
+            generated_at: record.time_utc,
+            cutoff: record.time_utc,
+            facts: vec![first.clone(), second],
+            sources: vec![record.key],
+        };
+        store.save_report(&report, &[], None).unwrap();
+        assert!(
+            store
+                .change_report_entry(
+                    &report,
+                    1,
+                    ReportEntryChange::Edit {
+                        project: "项目".to_owned(),
+                        text: " \n ".to_owned(),
+                    }
+                )
+                .is_err()
+        );
+        store
+            .change_report_entry(
+                &report,
+                1,
+                ReportEntryChange::Edit {
+                    project: " 新项目 ".to_owned(),
+                    text: " 完成计划\n等待 [确认] ".to_owned(),
+                },
+            )
+            .unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        let edited = store.reports().unwrap().remove(0);
+        assert_eq!(edited.id, report.id);
+        assert_eq!(edited.generated_at, report.generated_at);
+        assert_eq!(edited.sources, report.sources);
+        assert_eq!(edited.facts[0], first);
+        assert_eq!(edited.facts[1].category, Category::Progress);
+        assert_eq!(edited.facts[1].sources, vec![record.key]);
+        assert_eq!(edited.facts[1].text, "完成计划\n等待 [确认]");
+        assert!(
+            edited
+                .markdown()
+                .contains("**新项目** · 完成计划<br>等待 \\[确认\\]")
+        );
+        store
+            .change_report_entry(&edited, 0, ReportEntryChange::Delete)
+            .unwrap();
+        assert!(
+            store
+                .change_report_entry(&edited, 0, ReportEntryChange::Delete)
+                .is_err()
+        );
+
+        let remaining = store.reports().unwrap().remove(0);
+        assert_eq!(remaining.facts, edited.facts[1..]);
+        assert!(!remaining.markdown().contains("起草计划"));
+        store
+            .change_report_entry(&remaining, 0, ReportEntryChange::Delete)
+            .unwrap();
+        let empty = store.reports().unwrap().remove(0);
+        assert!(empty.facts.is_empty());
+        assert!(empty.markdown().contains(EMPTY_REPORT));
+        assert_eq!(store.activity(record.key).unwrap().as_ref(), Some(&record));
+        assert_eq!(
+            store.delete(Some(report.dates), &report.devices).unwrap(),
+            1
+        );
         assert!(store.reports().unwrap().is_empty());
     }
 

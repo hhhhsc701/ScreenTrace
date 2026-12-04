@@ -14,12 +14,16 @@ use crate::activity::{Activity, ActivityKey, Dates, Device, clipped};
 #[cfg(target_os = "windows")]
 use crate::capture::BorderlessRequest;
 use crate::capture::CaptureState;
-use crate::reports::{Category, Report};
+use crate::reports::{
+    Category, EMPTY_REPORT, REPORT_GENERATING, Report, ReportEntryChange, ReportRange,
+};
 use crate::store::PAGE_SIZE;
 use crate::worker::{self, Actions, Command, Configuration, Preview, Snapshot, Update, WakeSlot};
 
 const FILE_DIALOG: &str = "screen-trace-file";
 const DELETE_DIALOG: &str = "screen-trace-delete";
+const EDIT_REPORT_ENTRY_DIALOG: &str = "screen-trace-edit-report-entry";
+const DELETE_REPORT_ENTRY_DIALOG: &str = "screen-trace-delete-report-entry";
 #[cfg(target_os = "windows")]
 const WINDOWS_ICON: &[u8] = include_bytes!("../packaging/msix/Assets/Square44x44Logo.png");
 
@@ -83,6 +87,14 @@ enum FileAction {
     Report(Uuid),
 }
 
+struct ReportEntryEditor {
+    report: Report,
+    index: usize,
+    project: String,
+    text: String,
+    error: Option<String>,
+}
+
 struct Desktop {
     actions: Actions,
     updates: mpsc::Receiver<Update>,
@@ -106,7 +118,10 @@ struct Desktop {
     omitted: HashSet<ActivityKey>,
     reports: Vec<Report>,
     selected_report: Option<Uuid>,
-    generating: bool,
+    report_editor: Option<ReportEntryEditor>,
+    delete_report_entry: Option<(Report, usize)>,
+    saving_report_entry: bool,
+    generating: Option<ReportRange>,
     retry: bool,
     configuration: Configuration,
     sample_interval_input: String,
@@ -149,7 +164,10 @@ impl Desktop {
             omitted: HashSet::new(),
             reports: Vec::new(),
             selected_report: None,
-            generating: false,
+            report_editor: None,
+            delete_report_entry: None,
+            saving_report_entry: false,
+            generating: None,
             retry: false,
             configuration: Configuration {
                 base_url: String::new(),
@@ -244,6 +262,28 @@ impl Desktop {
                     if select.is_some() {
                         self.preview = None;
                         self.detail = None;
+                    }
+                }
+                Update::ReportEntryChanged(result) => {
+                    self.saving_report_entry = false;
+                    match result {
+                        Ok(report) => {
+                            if let Some(current) = self
+                                .reports
+                                .iter_mut()
+                                .find(|current| current.id == report.id)
+                            {
+                                *current = report;
+                            }
+                            self.report_editor = None;
+                        }
+                        Err(error) => {
+                            if let Some(editor) = &mut self.report_editor {
+                                editor.error = Some(error);
+                            } else {
+                                self.message = Some((error, true));
+                            }
+                        }
                     }
                 }
                 Update::ReportJob { running, retry } => {
@@ -554,14 +594,14 @@ impl Desktop {
             .justify_between()
             .children(|ui| {
                 ui.title("工作总结");
-                if self.generating {
+                if self.generating.is_some() {
                     ui.text("正在生成…").muted();
                 }
                 if self.retry
                     && ui
                         .button("重试上次生成")
                         .outline()
-                        .disabled(self.generating)
+                        .disabled(self.generating.is_some())
                         .clicked()
                 {
                     self.actions.send(Command::Retry);
@@ -574,7 +614,7 @@ impl Desktop {
             && ui
                 .button("预览发送内容")
                 .primary()
-                .disabled(devices.is_empty() || self.generating)
+                .disabled(devices.is_empty() || self.generating.is_some())
                 .clicked()
         {
             self.actions.send(Command::Prepare { dates, devices });
@@ -645,7 +685,7 @@ impl Desktop {
                 .primary()
                 .disabled(
                     selected == 0
-                        || self.generating
+                        || self.generating.is_some()
                         || preview.endpoint.is_empty()
                         || !snapshot.has_key,
                 )
@@ -726,6 +766,11 @@ impl Desktop {
     }
 
     fn report(&mut self, ui: &mut Ui<'_>, snapshot: &Snapshot, report: &Report) {
+        let regenerating = self
+            .generating
+            .as_ref()
+            .is_some_and(|range| range.matches(report));
+        let changes_disabled = self.saving_report_entry || regenerating;
         ui.heading(report.title());
         ui.text(format!(
             "记录截止至 {} · {}",
@@ -742,11 +787,26 @@ impl Desktop {
         ))
         .muted()
         .w_fill();
+        if regenerating {
+            ui.text(REPORT_GENERATING).muted().w_fill();
+        }
         ui.row().gap(6).children(|ui| {
-            if ui.button("复制 Markdown").small().outline().clicked() {
+            if ui
+                .button("复制 Markdown")
+                .small()
+                .outline()
+                .disabled(self.saving_report_entry)
+                .clicked()
+            {
                 ui.copy_text(report.markdown());
             }
-            if ui.button("导出 Markdown").small().outline().clicked() {
+            if ui
+                .button("导出 Markdown")
+                .small()
+                .outline()
+                .disabled(self.saving_report_entry)
+                .clicked()
+            {
                 self.open_file(
                     ui,
                     FileAction::Report(report.id),
@@ -758,19 +818,20 @@ impl Desktop {
         });
         ui.scroll().fill().gap(10).children(|ui| {
             if report.facts.is_empty() {
-                ui.text("记录中没有足够的信息生成工作条目。").muted();
+                ui.text(EMPTY_REPORT).muted();
             }
             for category in Category::ALL {
                 let mut facts = report
                     .facts
                     .iter()
-                    .filter(|fact| fact.category == category)
+                    .enumerate()
+                    .filter(|(_, fact)| fact.category == category)
                     .peekable();
                 if facts.peek().is_none() {
                     continue;
                 }
                 ui.heading(category.label());
-                for fact in facts {
+                for (index, fact) in facts {
                     ui.column()
                         .w_fill()
                         .p(10)
@@ -778,7 +839,35 @@ impl Desktop {
                         .bordered()
                         .rounded_md()
                         .children(|ui| {
-                            ui.text(&fact.project).font_semibold();
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text(&fact.project).font_semibold().truncate().w_fill();
+                                if ui
+                                    .button("编辑")
+                                    .small()
+                                    .ghost()
+                                    .disabled(changes_disabled)
+                                    .clicked()
+                                {
+                                    self.report_editor = Some(ReportEntryEditor {
+                                        report: report.clone(),
+                                        index,
+                                        project: fact.project.clone(),
+                                        text: fact.text.clone(),
+                                        error: None,
+                                    });
+                                    ui.open_dialog(EDIT_REPORT_ENTRY_DIALOG);
+                                }
+                                if ui
+                                    .button("删除")
+                                    .small()
+                                    .ghost()
+                                    .disabled(changes_disabled)
+                                    .clicked()
+                                {
+                                    self.delete_report_entry = Some((report.clone(), index));
+                                    ui.open_dialog(DELETE_REPORT_ENTRY_DIALOG);
+                                }
+                            });
                             ui.text(&fact.text).w_fill().selectable();
                             ui.scroll().flex_row().w_fill().h(28).gap(4).children(|ui| {
                                 for (index, key) in fact.sources.iter().enumerate() {
@@ -796,6 +885,105 @@ impl Desktop {
                 }
             }
         });
+    }
+
+    fn report_entry_dialogs(&mut self, ui: &mut Ui<'_>) {
+        if let Some(editor) = &mut self.report_editor {
+            let current = self
+                .reports
+                .iter()
+                .any(|report| report.id == editor.report.id && report.facts == editor.report.facts);
+            let regenerating = self
+                .generating
+                .as_ref()
+                .is_some_and(|range| range.matches(&editor.report));
+            let saving = self.saving_report_entry;
+            let save = ui
+                .dialog(EDIT_REPORT_ENTRY_DIALOG)
+                .title("编辑总结条目")
+                .children(|ui| {
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        ui.column().w_fill().gap(6).disabled(saving).children(|ui| {
+                            ui.text("项目名称");
+                            ui.text_input(&mut editor.project).autofocus();
+                            ui.text("正文");
+                            ui.textarea(&mut editor.text).multiline(6);
+                        });
+                        if !current && !saving {
+                            ui.text("这份总结已更新，请重新打开条目。").muted().w_fill();
+                        } else if regenerating {
+                            ui.text(REPORT_GENERATING).muted().w_fill();
+                        } else if let Some(error) = &editor.error {
+                            ui.text(error).w_fill().selectable();
+                        }
+                    });
+                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                        if ui.button("取消").outline().disabled(saving).clicked() {
+                            ui.close_dialog(EDIT_REPORT_ENTRY_DIALOG);
+                        }
+                        ui.button(if saving { "保存中…" } else { "保存" })
+                            .primary()
+                            .disabled(
+                                saving
+                                    || !current
+                                    || regenerating
+                                    || editor.project.trim().is_empty()
+                                    || editor.text.trim().is_empty(),
+                            )
+                            .clicked()
+                    })
+                })
+                .unwrap_or(false);
+            if save {
+                self.saving_report_entry = true;
+                editor.error = None;
+                self.actions.send(Command::ChangeReportEntry {
+                    report: editor.report.clone(),
+                    index: editor.index,
+                    change: ReportEntryChange::Edit {
+                        project: editor.project.clone(),
+                        text: editor.text.clone(),
+                    },
+                });
+            }
+            if !ui.is_dialog_open(EDIT_REPORT_ENTRY_DIALOG) {
+                self.report_editor = None;
+            }
+        } else if ui.is_dialog_open(EDIT_REPORT_ENTRY_DIALOG) {
+            ui.close_dialog(EDIT_REPORT_ENTRY_DIALOG);
+        }
+
+        if let Some((report, index)) = &self.delete_report_entry {
+            if self
+                .generating
+                .as_ref()
+                .is_some_and(|range| range.matches(report))
+            {
+                ui.close_dialog(DELETE_REPORT_ENTRY_DIALOG);
+                self.delete_report_entry = None;
+                return;
+            }
+            let description = clipped(&report.facts[*index].text, 120);
+            if ui
+                .alert_dialog(DELETE_REPORT_ENTRY_DIALOG, "删除这条总结内容？")
+                .description(description)
+                .cancel("取消")
+                .confirm("删除")
+                .danger()
+                .confirmed()
+                && let Some((report, index)) = self.delete_report_entry.take()
+            {
+                self.saving_report_entry = true;
+                self.actions.send(Command::ChangeReportEntry {
+                    report,
+                    index,
+                    change: ReportEntryChange::Delete,
+                });
+            }
+            if !ui.is_dialog_open(DELETE_REPORT_ENTRY_DIALOG) {
+                self.delete_report_entry = None;
+            }
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>, snapshot: &Snapshot) {
@@ -1053,6 +1241,7 @@ impl App for Desktop {
             self.page = 0;
             self.actions.send(Command::Delete { dates, devices });
         }
+        self.report_entry_dialogs(ui);
     }
 }
 

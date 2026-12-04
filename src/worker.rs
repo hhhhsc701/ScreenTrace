@@ -19,7 +19,10 @@ use crate::activity::{
     Activity, ActivityKey, AutoSchedule, Dates, Device, Provider, Settings, local_time, utc_now,
 };
 use crate::capture::{self, CaptureEvent, CaptureState};
-use crate::reports::{self, Archive, Cloud, Evidence, Report, ReportRequest};
+use crate::reports::{
+    self, Archive, Cloud, Evidence, REPORT_GENERATING, Report, ReportEntryChange, ReportRange,
+    ReportRequest,
+};
 use crate::store::Store;
 
 pub struct Configuration {
@@ -80,6 +83,11 @@ pub enum Command {
         report: Uuid,
         path: PathBuf,
     },
+    ChangeReportEntry {
+        report: Report,
+        index: usize,
+        change: ReportEntryChange,
+    },
     Delete {
         dates: Option<Dates>,
         devices: Vec<Uuid>,
@@ -101,8 +109,9 @@ pub enum Update {
         reports: Vec<Report>,
         select: Option<Uuid>,
     },
+    ReportEntryChanged(Result<Report, String>),
     ReportJob {
-        running: bool,
+        running: Option<ReportRange>,
         retry: bool,
     },
     Notice(String),
@@ -173,6 +182,7 @@ enum Origin {
 
 struct Running {
     id: Uuid,
+    range: ReportRange,
     origin: Origin,
     cancel: Arc<AtomicBool>,
 }
@@ -344,6 +354,24 @@ impl<'a> Worker<'a> {
                 self.updates
                     .send(Update::Notice("已导出 Markdown".to_owned()));
             }
+            Command::ChangeReportEntry {
+                report,
+                index,
+                change,
+            } => {
+                let notice = match &change {
+                    ReportEntryChange::Edit { .. } => "已保存总结条目",
+                    ReportEntryChange::Delete => "已删除总结条目",
+                };
+                let result = self.change_report_entry(&report, index, change);
+                let saved = result.is_ok();
+                self.updates.send(Update::ReportEntryChanged(
+                    result.map_err(|error| format!("{error:#}")),
+                ));
+                if saved {
+                    self.updates.send(Update::Notice(notice.to_owned()));
+                }
+            }
             Command::Delete { dates, devices } => {
                 ensure!(!devices.is_empty(), "请选择要清理的设备");
                 self.invalidate_preview();
@@ -359,6 +387,22 @@ impl<'a> Worker<'a> {
             Command::Shutdown => {}
         }
         Ok(())
+    }
+
+    fn change_report_entry(
+        &mut self,
+        report: &Report,
+        index: usize,
+        change: ReportEntryChange,
+    ) -> Result<Report> {
+        ensure!(
+            !self
+                .running
+                .as_ref()
+                .is_some_and(|job| job.range.matches(report)),
+            "{REPORT_GENERATING}"
+        );
+        self.store.change_report_entry(report, index, change)
     }
 
     fn apply_settings(&mut self, settings: Settings) -> Result<()> {
@@ -592,6 +636,10 @@ impl<'a> Worker<'a> {
         let client = Cloud::new(provider, api_key)?;
         let days = reports::days(provider, evidence, |key| self.store.archive(key))?;
         let id = Uuid::new_v4();
+        let range = ReportRange {
+            dates,
+            devices: devices.clone(),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let done = self.sender.clone();
         let cancelled = cancel.clone();
@@ -610,7 +658,12 @@ impl<'a> Worker<'a> {
                 );
                 let _ = done.send(Message::Generated(id, result));
             })?;
-        self.running = Some(Running { id, origin, cancel });
+        self.running = Some(Running {
+            id,
+            range,
+            origin,
+            cancel,
+        });
         self.failed = None;
         self.job_update();
         Ok(())
@@ -636,8 +689,9 @@ impl<'a> Worker<'a> {
         });
         match result {
             Ok(id) => {
+                let publication = self.publish_reports(auto_day.is_none().then_some(id));
                 self.job_update();
-                self.publish_reports(auto_day.is_none().then_some(id))?;
+                publication?;
                 self.updates.send(Update::Notice("总结已生成".to_owned()));
                 Ok(())
             }
@@ -654,7 +708,7 @@ impl<'a> Worker<'a> {
 
     fn job_update(&self) {
         self.updates.send(Update::ReportJob {
-            running: self.running.is_some(),
+            running: self.running.as_ref().map(|job| job.range.clone()),
             retry: self.failed.is_some(),
         });
     }
@@ -698,6 +752,129 @@ fn load_key(config: &Provider) -> Result<String> {
 mod tests {
     use super::*;
     use crate::activity::TextStatus;
+    use crate::reports::{Category, Fact};
+
+    #[test]
+    fn report_changes_are_blocked_only_for_the_running_range_and_return_the_saved_report() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("activity.sqlite3");
+        let mut store = Store::open(&path).unwrap();
+        let dates = Dates::day("2026-11-30".parse().unwrap());
+        let now = utc_now();
+        let report = Report {
+            id: Uuid::new_v4(),
+            dates,
+            devices: vec![store.device.id],
+            cutoff: now,
+            generated_at: now,
+            facts: vec![Fact {
+                category: Category::Task,
+                project: "项目".to_owned(),
+                text: "原正文".to_owned(),
+                sources: Vec::new(),
+            }],
+            sources: Vec::new(),
+        };
+        let other_device = Report {
+            id: Uuid::new_v4(),
+            devices: vec![Uuid::new_v4()],
+            ..report.clone()
+        };
+        let unreadable = Report {
+            id: Uuid::new_v4(),
+            dates: Dates::day("2026-11-29".parse().unwrap()),
+            ..report.clone()
+        };
+        for report in [&report, &other_device, &unreadable] {
+            store.save_report(report, &[], None).unwrap();
+        }
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE reports SET body = 'invalid json' WHERE id = ?1",
+                [unreadable.id.to_string()],
+            )
+            .unwrap();
+        assert!(store.reports().is_err());
+
+        let (sender, _messages) = mpsc::channel();
+        let (updates, receiver) = mpsc::channel();
+        let updates = Updates {
+            sender: updates,
+            wake: WakeSlot::default(),
+        };
+        let capture = capture::start(store.device.id, |_| {}).unwrap();
+        let job_id = Uuid::new_v4();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut worker = Worker {
+            store,
+            _instance: tempfile::tempfile().unwrap(),
+            sender,
+            updates: &updates,
+            capture,
+            preview: None,
+            running: Some(Running {
+                id: job_id,
+                range: ReportRange {
+                    dates,
+                    devices: report.devices.clone(),
+                },
+                origin: Origin::Auto(dates.first),
+                cancel: cancel.clone(),
+            }),
+            failed: None,
+            has_key: false,
+            known_apps: HashSet::new(),
+        };
+        let change = |report: &Report, change| Command::ChangeReportEntry {
+            report: report.clone(),
+            index: 0,
+            change,
+        };
+        worker
+            .command(change(&report, ReportEntryChange::Delete))
+            .unwrap();
+        assert!(
+            matches!(receiver.try_recv(), Ok(Update::ReportEntryChanged(Err(error))) if error == REPORT_GENERATING)
+        );
+
+        worker
+            .command(change(
+                &other_device,
+                ReportEntryChange::Edit {
+                    project: "项目".to_owned(),
+                    text: "已保存正文".to_owned(),
+                },
+            ))
+            .unwrap();
+        let Update::ReportEntryChanged(Ok(saved)) = receiver.try_recv().unwrap() else {
+            panic!("编辑成功后应返回已保存的总结");
+        };
+        assert_eq!(saved.id, other_device.id);
+        assert_eq!(saved.facts[0].text, "已保存正文");
+        assert!(matches!(receiver.try_recv(), Ok(Update::Notice(_))));
+        assert!(
+            worker
+                .store
+                .change_report_entry(&other_device, 0, ReportEntryChange::Delete)
+                .is_err()
+        );
+
+        cancel.store(true, Ordering::Release);
+        worker
+            .finish(job_id, Err(anyhow::anyhow!("生成已取消")))
+            .unwrap();
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Update::ReportJob { running: None, .. })
+        ));
+        worker
+            .command(change(&report, ReportEntryChange::Delete))
+            .unwrap();
+        assert!(
+            matches!(receiver.try_recv(), Ok(Update::ReportEntryChanged(Ok(saved))) if saved.id == report.id && saved.facts.is_empty())
+        );
+    }
 
     #[test]
     fn wakes_before_cutoff_pick_missed_dates_and_auto_uses_only_local_records() {
